@@ -1,0 +1,67 @@
+{
+  "id": "brianhelpers",
+  "title": "Brian Helpers",
+  "description": "<p>Helper utilities for Foundry VTT scenes and regions.</p>",
+  "version": "1.0.1",
+  "compatibility": {
+    "minimum": "11",
+    "verified": "13"
+  },
+  "authors": [
+    {
+      "name": "Xiurhn",
+      "flags": {}
+    }
+  ],
+  "scripts": [
+    "scripts/swhelper.js"
+  ],
+  "packs": [
+    {
+      "name": "BrianSWScenes",
+      "label": "Brian SW Scenes",
+      "path": "packs/SWscenes",
+      "type": "Scene",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "ASSISTANT": "OWNER"
+      }
+    },
+    {
+      "name": "BrianSWItems",
+      "label": "Brian SW Items",
+      "path": "packs/SWitems",
+      "type": "Item",
+      "system": "starwarsffg",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "ASSISTANT": "OWNER"
+      }
+    },
+    {
+      "name": "BrianSWPrefabs",
+      "label": "Brian Star Wars Prefabs",
+      "path": "packs/SWPrefabs",
+      "type": "JournalEntry",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "ASSISTANT": "OWNER"
+      }
+    },
+    {
+      "name": "BrianSWMacros",
+      "label": "Brian Star Wars Macros",
+      "path": "packs/BrianSWMacros",
+      "type": "Macro",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "ASSISTANT": "OWNER"
+      }
+    }
+  ],
+  "flags": {
+    "canUpload": true
+  },
+  "manifest": "https://raw.githubusercontent.com/gjoenge/brian-star-wars-scenes/main/module.json",
+  "download": "https://raw.githubusercontent.com/gjoenge/brian-star-wars-scenes/main/dist/brianhelpers.zip"
+}
