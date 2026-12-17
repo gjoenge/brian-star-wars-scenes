@@ -1,6 +1,7 @@
 {
   "id": "brianhelpers",
   "title": "Brian Helpers",
+  "socket": true,
   "description": "<p>Helper utilities for Foundry VTT scenes and regions.</p>",
   "version": "1.0.1",
   "compatibility": {

@@ -12,7 +12,6 @@ Hooks.once("init", () => {
       revealFogOfWar
     };
   }
-  registerItemActiveEffectsTab();
   injectVehicleCriticalButton();
   registerGenesysRangeScaleSetting();
   
@@ -41,7 +40,90 @@ Hooks.once("init", () => {
     restricted: true
   });
   
+  game.settings.registerMenu(MODULE_ID, "customAttackEntriesMenu", {
+    name: "FFG Custom Attack Animations (By Name)",
+    label: "Manage Custom Attack Entries",
+    hint: "Add or edit global weapon-name rules (bite, claws, flamer, slugthrower) for FFG Star Wars Enhancements.",
+    icon: "fa-solid fa-wand-magic-sparkles",
+    type: BrianHelpersCustomEntriesLauncher,
+    restricted: true
+  });
+  
+  game.settings.registerMenu(MODULE_ID, "syncBrianItemsMenu", {
+	  name: "Sync Brian SW Items & Actors",
+	  label: "Sync Items",
+	  hint: 'Sync "Brian SW Items" into "Weapons" and "Gear", then update matching items on actors.',
+	  icon: "fa-solid fa-rotate",
+	  type: BrianHelpersSyncLauncher,
+	  restricted: true
+  });
+
+  game.settings.register(MODULE_ID, "autoCalcGrenadeDestination", {
+    name: "Automate Grenade destination",
+    hint: "Automate Grenade destination for players, but still let's a GM decide for NPCs.",
+    scope: "world",
+    config: true,
+    type: Boolean,
+    default: true
+  });
+
+
 });
+
+const { ApplicationV2 } = foundry.applications.api;
+
+class BrianHelpersSyncLauncher extends ApplicationV2 {
+  static DEFAULT_OPTIONS = {
+    id: "brian-helpers-sync-launcher",
+    window: {
+      title: "Sync Brian SW Items"
+    },
+    position: {
+      width: 420,
+      height: "auto"
+    }
+  };
+
+  async _renderHTML() {
+    const container = document.createElement("div");
+    container.classList.add("standard-form");
+    container.style.padding = "0.5rem";
+
+    const message = document.createElement("p");
+    message.textContent =
+      'Overwrite matching items in "Weapons" and "Gear" from "Brian SW Items", update matching items on world actors and "Star Wars Adversaries", and import Automated Animations rules?';
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.justifyContent = "flex-end";
+    actions.style.gap = "0.5rem";
+    actions.style.marginTop = "1rem";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => this.close());
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.innerHTML = '<i class="fa-solid fa-rotate"></i> Run Sync';
+    runBtn.addEventListener("click", () => {
+      runBtn.disabled = true;
+      cancelBtn.disabled = true;
+      this.close();
+      ui.notifications.info("Brian Helpers | Sync started...");
+      runModuleItemSync();
+    });
+
+    actions.append(cancelBtn, runBtn);
+    container.append(message, actions);
+    return container;
+  }
+
+  async _replaceHTML(result, content) {
+    content.replaceChildren(result);
+  }
+}
 
 const VEHICLE_CRIT_FOLDER_NAME = "Vehicle Criticals";
 const VEHICLE_CRIT_TOOL_NAME = "gfoe-vehicle-critical";
@@ -255,12 +337,10 @@ function registerItemActiveEffectsTab() {
     for (const effect of this.allApplicableEffects()) {
       if (effect.disabled || effect.isSuppressed) continue;
 
-      // Sync all status IDs from active effects onto actor.statuses
       for (const statusId of effect.statuses) {
         this.statuses.add(statusId);
       }
 
-      // Re-apply transferred item effect changes so starwarsffg derived prep doesn't overwrite them
       if (effect.parent instanceof Item && effect.transfer) {
         for (const change of effect.changes) {
           if (!change.key) continue;
@@ -269,7 +349,6 @@ function registerItemActiveEffectsTab() {
       }
     }
 
-    // Redraw active token status icons once after all effects are processed
     if (canvas?.ready) {
       for (const token of this.getActiveTokens(false, true)) {
         token.drawEffects();
@@ -277,14 +356,12 @@ function registerItemActiveEffectsTab() {
     }
   };
 
-
-  // 2. Add a dynamic Status Condition picker onto Foundry's native ActiveEffectConfig sheet
+  // 2. Add a Status Condition picker onto Foundry's ActiveEffectConfig sheet
   Hooks.on("renderActiveEffectConfig", (app, html) => {
     const effect = app.document;
-    const root = html instanceof HTMLElement ? html : html.get(0);
+    const root = html instanceof HTMLElement ? html : html?.[0] ?? app?.element?.[0];
     if (!effect || !root) return;
 
-    // Only inject if Foundry's own sheet doesn't already render a statuses input
     if (root.querySelector('[name="statuses"]')) return;
 
     const detailsTab = root.querySelector('.tab[data-tab="details"]') || root.querySelector("form");
@@ -310,11 +387,12 @@ function registerItemActiveEffectsTab() {
     detailsTab.appendChild(group);
   });
 
-  // 3. Inject the generic Active Effects tab onto all starwarsffg Item sheets
-  Hooks.on("renderItemSheetFFGV2", (app, html) => {
-    const item = app.document;
-    const root = html instanceof HTMLElement ? html : html.get(0);
+  // 3. Inject the Active Effects tab using Foundry's standard renderItemSheet hook
+  Hooks.on("renderItemSheet", (app, html) => {
+    const item = app?.document;
+    const root = html instanceof HTMLElement ? html : html?.[0] ?? app?.element?.[0];
     if (!item || !root) return;
+    if (!root.classList.contains("starwarsffg")) return;
 
     const nav = root.querySelector('nav.sheet-tabs[data-group="primary"]');
     const body = root.querySelector("section.sheet-body");
@@ -363,20 +441,34 @@ function registerItemActiveEffectsTab() {
     `;
     body.appendChild(tabPanel);
 
+    const activateEffectsTab = () => {
+      nav.querySelectorAll(".item[data-tab]").forEach(el => el.classList.toggle("active", el === tabBtn));
+      body.querySelectorAll(".tab[data-tab]").forEach(el => el.classList.toggle("active", el === tabPanel));
+      if (app._tabs?.[0]) app._tabs[0].active = "effects";
+    };
+
+    tabBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      activateEffectsTab();
+    });
+
     if (app._tabs?.length) {
-      app._tabs.forEach(t => t.bind(root));
+      app._tabs.forEach(t => {
+        t.bind(root);
+        if (t.active === "effects") activateEffectsTab();
+      });
     }
 
     tabPanel.querySelector('[data-action="effect-create"]')?.addEventListener("click", async (ev) => {
       ev.preventDefault();
-      const created = await item.createEmbeddedDocuments("ActiveEffect", Array.of({
+      const created = await item.createEmbeddedDocuments("ActiveEffect", [{
         name: item.name,
         img: item.img || "icons/svg/aura.svg",
         origin: item.uuid,
         transfer: true,
         disabled: false
-      }));
-      created.at(0)?.sheet?.render(true);
+      }]);
+      created[0]?.sheet?.render(true);
     });
 
     tabPanel.querySelectorAll('[data-action="effect-edit"]').forEach(btn => {
@@ -400,11 +492,122 @@ function registerItemActiveEffectsTab() {
       btn.addEventListener("click", async (ev) => {
         ev.preventDefault();
         const id = ev.currentTarget.closest("[data-effect-id]")?.dataset.effectId;
-        if (id) await item.deleteEmbeddedDocuments("ActiveEffect", Array.of(id));
+        if (id) await item.deleteEmbeddedDocuments("ActiveEffect", [id]);
       });
     });
   });
 }
+
+Hooks.once("ready", () => {
+  registerItemActiveEffectsTab();
+  game.socket.on(`module.${MODULE_ID}`, async (payload) => {
+    console.log("[GM Socket Received]", {
+      channel: `module.${MODULE_ID}`,
+      isGM: game.user.isGM,
+      payload
+    });
+    if (!game.user.isGM) return;
+    if (payload?.action !== "createBlastMarkTile") return;
+
+    const primaryGM = game.users.find((u) => u.active && u.isGM);
+    if (primaryGM?.id !== game.user.id) return;
+
+    const scene = game.scenes.get(payload.sceneId);
+    const docName = payload.documentName ?? "Tile";
+    const docData = payload.documentData ?? payload.tileData;
+    if (!scene || !docData) return;
+
+    try {
+      const created = await scene.createEmbeddedDocuments(docName, [docData]);
+      console.log(`[GM Created ${docName}]`, created.map((d) => d.id));
+    } catch (err) {
+      console.error(`[GM Failed Creating ${docName}]`, err);
+    }
+  });
+});
+
+/**
+ * Places a grenade blast mark tile directly if GM, or delegates to an active GM
+ * via socketlib if invoked by a player.
+ */
+globalThis.placeGrenadeBlastMark = async function placeGrenadeBlastMark({
+  scene = canvas.scene,
+  type = "tile", // "tile" | "light" | "sound"
+  data = null,
+  x,
+  y,
+  elevation = 0,
+  markSize,
+  imgSrc = "SW-Tiles\\damage\\blastmark.webp",
+  flags: explicitFlags = null,
+  flagScope = "world",
+  flagKey = "grenadeBlastMark",
+  moduleId = null
+} = {}) {
+  if (!scene) return null;
+
+  const modId = moduleId ?? (typeof MODULE_ID !== "undefined" ? MODULE_ID : "brianhelpers");
+  const fallbackFlags = explicitFlags ?? {
+    [flagScope]: {
+      [flagKey]: true
+    }
+  };
+
+  const docMap = {
+    tile: "Tile",
+    light: "AmbientLight",
+    sound: "AmbientSound"
+  };
+
+  const documentName = docMap[type] ?? "Tile";
+
+  let documentData = data;
+  if (!documentData) {
+    if (documentName === "Tile") {
+      const size = markSize ?? (canvas.grid?.size ?? 100);
+      documentData = {
+        texture: { src: imgSrc },
+        x: x - size / 2,
+        y: y - size / 2,
+        width: size,
+        height: size,
+        elevation,
+        occlusion: { mode: 0 },
+        flags: fallbackFlags
+      };
+    } else {
+      documentData = {
+        x,
+        y,
+        elevation,
+        flags: fallbackFlags
+      };
+    }
+  } else if (explicitFlags && !documentData.flags) {
+    documentData = { ...documentData, flags: explicitFlags };
+  }
+
+  if (game.user.isGM) {
+    const [created] = await scene.createEmbeddedDocuments(documentName, [documentData]);
+    return created?.id ?? null;
+  }
+
+  const activeGM = game.users.find((u) => u.active && u.isGM);
+  if (!activeGM) {
+    ui.notifications.warn(`Could not place ${documentName}: no active GM is online.`);
+    return null;
+  }
+
+  game.socket.emit(`module.${modId}`, {
+    action: "createBlastMarkTile",
+    sceneId: scene.id,
+    documentName,
+    documentData,
+    tileData: documentName === "Tile" ? documentData : undefined
+  });
+
+  return null;
+};
 
 
 Hooks.on("preCreateScene", (scene, data, options, userId) => {
@@ -1256,38 +1459,43 @@ Hooks.on("createToken", () => {
 });
 
 Hooks.on("renderTokenHUD", (hud, html) => {
-  if (!game.settings?.settings?.has(FULL_GENESYS_RANGE_OVERLAY_KEY)) return;
-
   // Support both raw HTMLElement (v13 ApplicationV2) and jQuery fallback if wrapped
   const root = html instanceof HTMLElement ? html : html?.[0];
   if (!root) return;
 
-  const col = root.querySelector(".col.right") ?? root.querySelector(".right");
-  if (!col || col.querySelector("[data-action='toggle-genesys-range-overlay']")) return;
+  const col = root.querySelector(".col.left") ?? root.querySelector(".left");
+  if (!col) return;
 
-  const isEnabled = Boolean(game.settings.get(GENESYS_MODULE_ID, RANGE_OVERLAY_SETTING_KEY));
+  // 1. Genesys Range Overlay toggle button on col.left
+  if (
+    game.settings?.settings?.has(FULL_GENESYS_RANGE_OVERLAY_KEY) &&
+    !col.querySelector("[data-action='toggle-genesys-range-overlay']")
+  ) {
+    const isEnabled = Boolean(game.settings.get(GENESYS_MODULE_ID, RANGE_OVERLAY_SETTING_KEY));
 
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = `control-icon${isEnabled ? " active" : ""}`;
-  btn.dataset.action = "toggle-genesys-range-overlay";
-  btn.title = `Genesys Range Bands: ${isEnabled ? "Shown" : "Hidden"} (Click to toggle)`;
-  btn.setAttribute("aria-pressed", String(isEnabled));
-  btn.innerHTML = `<i class="fas fa-bullseye"></i>`;
+    const rangeBtn = document.createElement("button");
+    rangeBtn.type = "button";
+    rangeBtn.className = `control-icon${isEnabled ? " active" : ""}`;
+    rangeBtn.dataset.action = "toggle-genesys-range-overlay";
+    rangeBtn.title = `Genesys Range Bands: ${isEnabled ? "Shown" : "Hidden"} (Click to toggle)`;
+    rangeBtn.setAttribute("aria-pressed", String(isEnabled));
+    rangeBtn.innerHTML = `<i class="fas fa-bullseye"></i>`;
 
-  btn.addEventListener("click", async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
+    rangeBtn.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
 
-    const nextState = !Boolean(game.settings.get(GENESYS_MODULE_ID, RANGE_OVERLAY_SETTING_KEY));
-    await setGenesysRangeOverlayVisibility(nextState);
+      const nextState = !Boolean(game.settings.get(GENESYS_MODULE_ID, RANGE_OVERLAY_SETTING_KEY));
+      await setGenesysRangeOverlayVisibility(nextState);
 
-    btn.classList.toggle("active", nextState);
-    btn.setAttribute("aria-pressed", String(nextState));
-    btn.title = `Genesys Range Bands: ${nextState ? "Shown" : "Hidden"} (Click to toggle)`;
-  });
+      rangeBtn.classList.toggle("active", nextState);
+      rangeBtn.setAttribute("aria-pressed", String(nextState));
+      rangeBtn.title = `Genesys Range Bands: ${nextState ? "Shown" : "Hidden"} (Click to toggle)`;
+    });
 
-  col.append(btn);
+    col.append(rangeBtn);
+  }
+
 });
 
 function injectMacroPlayButtons(app, html) {
@@ -1381,11 +1589,11 @@ async function applyGenesysRangeScalePercent(percent = 100) {
     const key = `rangeBand${band}`;
     if (!game.settings?.settings?.has(`${GENESYS_MODULE_ID}.${key}`)) continue;
 
-    // Round to 2 decimals and keep strictly increasing within [0.1, 500]
-    let scaled = Math.round(baseVal * factor * 100) / 100;
+    // Round to 1 decimal place to match GFOE's step: 0.1 and keep strictly increasing within [0.1, 500]
+    let scaled = Math.round(baseVal * factor * 10) / 10;
     scaled = Math.max(0.1, Math.min(500, scaled));
     if (scaled <= previous) {
-      scaled = Math.min(500, Math.round((previous + 0.05) * 100) / 100);
+      scaled = Math.min(500, Math.round((previous + 0.1) * 10) / 10);
     }
     previous = scaled;
 
@@ -1412,7 +1620,7 @@ const GM_OPTIMAL_SETTINGS = [
   // Genesys FFG Options Enhancer
   { module: "genesys-ffg-options-enhancer", key: "rangeEnabled", value: true, label: "Genesys FFG Enhancer: Enable Range bands overlay" },
   { module: "genesys-ffg-options-enhancer", key: "rangeSmartEnabled", value: true, label: "Genesys FFG Enhancer: Smart target distances & attack" },
-  { module: "genesys-ffg-options-enhancer", key: "rangeFillOpacity", value: 0.05, label: "Genesys FFG Enhancer: Fill opacity (0.05)" },
+  { module: "genesys-ffg-options-enhancer", key: "rangeFillOpacity", value: 0.15, label: "Genesys FFG Enhancer: Fill opacity (0.15)" },
   { module: "genesys-ffg-options-enhancer", key: "rangeShowFar", value: true, label: "Genesys FFG Enhancer: Show long & extreme" },
   { module: "genesys-ffg-options-enhancer", key: "rangeSmartTargetLine", value: true, label: "Genesys FFG Enhancer: Line to Target" }
 ];
@@ -1539,3 +1747,1961 @@ class BrianHelpersSettingsLauncher extends foundry.applications.api.ApplicationV
     await promptAndApplyOptimalSettings({ force: true });
   }
 }
+
+// Catch Vest
+
+async function setCatchVestSoak(catchVest, desiredSoak) {
+  const soakEffect = catchVest.effects?.find(eff =>
+    Array.isArray(eff.changes) && eff.changes.some(c => c.key === "system.stats.soak.value")
+  );
+  if (!soakEffect) return false;
+
+  const changeIndex = soakEffect.changes.findIndex(c => c.key === "system.stats.soak.value");
+  const currentVal = Number(soakEffect.changes[changeIndex].value);
+
+  if (currentVal === desiredSoak) return false;
+
+  const updatedChanges = foundry.utils.deepClone(soakEffect.changes);
+  updatedChanges[changeIndex].value = String(desiredSoak);
+
+  await soakEffect.update({ changes: updatedChanges });
+  return true;
+}
+
+Hooks.on("renderChatMessageHTML", async (message, html, context) => {
+  if (!game.user.isGM) return;
+  if (Date.now() - message.timestamp > 10000) return;
+
+  const itemDisplay = html.querySelector(".item-display");
+  if (!itemDisplay) return;
+
+  const targets = Array.from(message.author?.targets ?? game.user.targets);
+  if (!targets.length) return;
+
+  const speaker = message.speaker;
+  const attacker = speaker.token
+    ? canvas.tokens?.get(speaker.token)?.actor
+    : game.actors.get(speaker.actor);
+
+  const weapon = attacker?.items.get(itemDisplay.dataset.itemId);
+  if (weapon && weapon.type !== "weapon") return;
+
+  const isEnergy = classifyWeaponAsEnergy(weapon);
+  const desiredSoak = isEnergy ? 2 : 1;
+
+  for (const token of targets) {
+    const targetActor = token.actor;
+    if (!targetActor) continue;
+
+    const catchVest = targetActor.items.find(i =>
+      i.name.toLowerCase().includes("catch vest") &&
+      (i.system?.equippable?.equipped ?? i.system?.equipped ?? true)
+    );
+    if (!catchVest) continue;
+
+    const changed = await setCatchVestSoak(catchVest, desiredSoak);
+    if (changed) {
+      ui.notifications.info(
+        `${targetActor.name}'s Catch Vest soak set to +${desiredSoak} (${isEnergy ? "Energy" : "Kinetic/Melee"}).`
+      );
+    }
+  }
+});
+
+function classifyWeaponAsEnergy(weapon) {
+  if (!weapon) return false;
+
+  const tags = Array.isArray(weapon.system?.metadata?.tags)
+    ? weapon.system.metadata.tags.map(t => String(t).toLowerCase().trim()).filter(Boolean)
+    : [];
+
+  // When tags exist on the item, require "energy weapon" explicitly
+  if (tags.length > 0) {
+    return tags.includes("energy weapon");
+  }
+
+  // Fallback for un-tagged weapons (e.g., scenario NPC items)
+  const skill = weapon.system?.skill?.value?.toLowerCase() ?? "";
+  const name = weapon.name.toLowerCase();
+
+  if (skill === "lightsaber" || name.includes("lightsaber")) return true;
+  if (skill === "brawl" || skill === "melee") return false;
+
+  const energyKeywords = ["blaster", "laser", "ion", "stun", "plasma", "bowcaster", "disruptor", "flame"];
+  if (energyKeywords.some(kw => name.includes(kw))) return true;
+
+  const hasStunSetting = weapon.items?.some(mod => mod.name.toLowerCase().includes("stun setting"));
+  if (hasStunSetting) return true;
+
+  return false;
+}
+
+
+
+function resolveActorFromSheetApp(app) {
+  if (app?.actor) return app.actor;
+  if (app?.document?.documentName === "Actor") return app.document;
+  if (app?.object?.documentName === "Actor") return app.object;
+  return null;
+}
+
+async function renderEffectsTabBody(actor, container) {
+  const effects = Array.from(actor.effects ?? []);
+  const rowsHtml = effects.length
+    ? effects.map((eff) => `
+        <li class="item flexrow" data-effect-id="${eff.id}" style="align-items:center;gap:8px;padding:4px 6px;">
+          <img src="${eff.img || "icons/svg/aura.svg"}" width="24" height="24" style="flex:0 0 24px;">
+          <span style="flex:1;${eff.disabled ? "opacity:0.55;text-decoration:line-through;" : ""}">${eff.name}</span>
+          <a class="effect-control" data-action="toggle" title="${eff.disabled ? "Enable" : "Disable"}"><i class="fas ${eff.disabled ? "fa-check-circle" : "fa-pause-circle"}"></i></a>
+          <a class="effect-control" data-action="edit" title="Edit Effect"><i class="fas fa-edit"></i></a>
+          <a class="effect-control" data-action="delete" title="Delete Effect"><i class="fas fa-trash"></i></a>
+        </li>
+      `).join("")
+    : `<li style="padding:8px;opacity:0.75;">No Active Effects on this actor.</li>`;
+
+  container.innerHTML = `
+    <ul class="items">
+      <li class="items-header flexrow">
+        <div class="header-name">Active Effects</div>
+        <a class="effect-control" data-action="create" title="Add Active Effect"><i class="far fa-plus-square"></i></a>
+      </li>
+      <ul class="items-list">${rowsHtml}</ul>
+    </ul>
+  `;
+
+  container.querySelectorAll(".effect-control").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const action = btn.dataset.action;
+      const li = btn.closest("[data-effect-id]");
+      const effect = li ? actor.effects.get(li.dataset.effectId) : null;
+
+      if (action === "create") {
+        await actor.createEmbeddedDocuments("ActiveEffect", [{
+          name: "New Active Effect",
+          img: "icons/svg/aura.svg",
+          disabled: false
+        }]);
+        await renderEffectsTabBody(actor, container);
+      } else if (!effect) {
+        return;
+      } else if (action === "toggle") {
+        await effect.update({ disabled: !effect.disabled });
+        await renderEffectsTabBody(actor, container);
+      } else if (action === "edit") {
+        effect.sheet?.render(true);
+      } else if (action === "delete") {
+        await effect.delete();
+        await renderEffectsTabBody(actor, container);
+      }
+    });
+  });
+}
+
+function setActiveEffectsTab(root, activateEffects) {
+  const nav = root.querySelector('nav.sheet-tabs.tabs[data-group="primary"]');
+  const body = root.querySelector("section.sheet-body");
+  if (!nav || !body) return;
+
+  const links = Array.from(nav.querySelectorAll("a.item[data-tab]"));
+  const panes = Array.from(body.querySelectorAll(':scope > .tab[data-tab], :scope > [data-tab]'));
+
+  if (activateEffects) {
+    links.forEach((a) => a.classList.toggle("active", a.dataset.tab === "effects"));
+    panes.forEach((p) => {
+      const isTarget = p.dataset.tab === "effects";
+      p.classList.toggle("active", isTarget);
+      p.style.display = isTarget ? "" : "none";
+    });
+  } else {
+    const activeLink = links.find((a) => a.classList.contains("active"));
+    const activeTab = activeLink?.dataset.tab;
+    panes.forEach((p) => {
+      if (p.dataset.tab === "effects") {
+        p.classList.remove("active");
+        p.style.display = "none";
+      } else if (activeTab) {
+        const match = p.dataset.tab === activeTab;
+        p.classList.toggle("active", match);
+        p.style.display = match ? "" : "none";
+      }
+    });
+  }
+}
+
+async function injectSwffgNpcEffectsTab(app, html) {
+  const actor = resolveActorFromSheetApp(app);
+  if (!actor) return;
+  if (actor.type === "character") return;
+
+  const root = html instanceof HTMLElement ? html : html?.[0];
+  if (!root) return;
+
+  const nav = root.querySelector('nav.sheet-tabs.tabs[data-group="primary"]');
+  const body = root.querySelector("section.sheet-body");
+  if (!nav || !body) return;
+
+  let tabLink = nav.querySelector('a.item[data-tab="effects"]');
+  if (!tabLink) {
+    tabLink = document.createElement("a");
+    tabLink.className = "item";
+    tabLink.dataset.tab = "effects";
+    tabLink.title = "Active Effects";
+    tabLink.innerHTML = '<i class="far fa-star"></i>';
+    nav.appendChild(tabLink);
+  }
+
+  let tabPane = body.querySelector(':scope > .tab[data-tab="effects"]');
+  if (!tabPane) {
+    tabPane = document.createElement("div");
+    tabPane.className = "tab effects";
+    tabPane.dataset.group = "primary";
+    tabPane.dataset.tab = "effects";
+    tabPane.style.display = "none";
+    body.appendChild(tabPane);
+  }
+
+  await renderEffectsTabBody(actor, tabPane);
+
+  if (!tabLink.dataset.swffgEffectsBound) {
+    tabLink.dataset.swffgEffectsBound = "true";
+    tabLink.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      setActiveEffectsTab(root, true);
+    });
+  }
+
+  // When another tab is clicked, hide our custom pane and let the sheet show that tab
+  if (!nav.dataset.swffgEffectsNavBound) {
+    nav.dataset.swffgEffectsNavBound = "true";
+    nav.addEventListener("click", (ev) => {
+      const clicked = ev.target.closest("a.item[data-tab]");
+      if (!clicked || clicked.dataset.tab === "effects") return;
+      // Defer one tick so the sheet's own click listener updates .active on the clicked tab
+      setTimeout(() => setActiveEffectsTab(root, false), 0);
+    });
+  }
+}
+
+Hooks.on("renderActorSheetV2", injectSwffgNpcEffectsTab);
+Hooks.on("renderApplicationV2", (app, html) => {
+  if (app?.constructor?.name?.includes("ActorSheetFFGV2")) {
+    injectSwffgNpcEffectsTab(app, html);
+  }
+});
+Hooks.on("renderActorSheet", injectSwffgNpcEffectsTab);
+
+
+// Update the view of Character Pilot for better GM control
+// Shorter actor list
+// Auto select current actor
+function getSceneActorIds() {
+  const tokens = canvas?.scene?.tokens ?? [];
+  const ids = new Set();
+  for (const tokenDoc of tokens) {
+    const id = tokenDoc.actorId ?? tokenDoc.actor?.id;
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+function getControlledActorId() {
+  const controlled = canvas?.tokens?.controlled ?? [];
+  if (!controlled.length) return null;
+  const last = controlled[controlled.length - 1];
+  return last?.actor?.id ?? null;
+}
+
+function syncPilotActorSelect() {
+  const pilotEl = document.getElementById("gfoe-character-pilot");
+  if (!pilotEl) return false;
+
+  const select = pilotEl.querySelector('select[data-role="actor-select"]');
+  if (!select) return false;
+
+  // 1. Filter dropdown options to actors currently on the active scene
+  const sceneActorIds = getSceneActorIds();
+  if (sceneActorIds.size > 0) {
+    for (const opt of Array.from(select.options)) {
+      if (!sceneActorIds.has(opt.value)) {
+        opt.remove();
+      }
+    }
+  }
+
+  // 2. Auto-select the last controlled token's actor if available
+  const targetId = getControlledActorId();
+  if (!targetId) return false;
+
+  const hasOption = Array.from(select.options).some((opt) => opt.value === targetId);
+  if (!hasOption) return false;
+
+  if (select.value !== targetId) {
+    select.value = targetId;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return true;
+}
+
+function schedulePilotSync() {
+  syncPilotActorSelect();
+  setTimeout(syncPilotActorSelect, 50);
+  setTimeout(syncPilotActorSelect, 200);
+}
+
+Hooks.on("controlToken", () => {
+  schedulePilotSync();
+});
+
+Hooks.on("renderApplicationV2", (app) => {
+  if (app?.id === "gfoe-character-pilot" || app?.element?.id === "gfoe-character-pilot") {
+    schedulePilotSync();
+  }
+});
+
+// Keep the dropdown updated if tokens are added/removed on the scene or scenes change
+Hooks.on("createToken", (tokenDoc) => {
+  if (tokenDoc.parent?.id === canvas?.scene?.id) schedulePilotSync();
+});
+
+Hooks.on("deleteToken", (tokenDoc) => {
+  if (tokenDoc.parent?.id === canvas?.scene?.id) schedulePilotSync();
+});
+
+Hooks.on("canvasReady", () => {
+  schedulePilotSync();
+});
+
+
+// Simple turn to face the target on attacks
+Hooks.on("renderChatMessageHTML", async (message, html) => {
+  const root = html instanceof HTMLElement ? html : html?.[0];
+  if (!root) return;
+
+  const isAttackCard = Boolean(root.querySelector(".starwarsffg.dice-roll .item-display"));
+  if (!isAttackCard) return;
+
+  const speakerToken =
+    canvas.tokens?.get(message.speaker?.token) ??
+    canvas.tokens?.placeables?.find((t) => message.speaker?.actor && t.actor?.id === message.speaker.actor) ??
+    null;
+  if (!speakerToken || speakerToken.document.lockRotation) return;
+
+  const targetToken = Array.from(game.user?.targets ?? [])[0] ?? null;
+  if (!targetToken || targetToken.id === speakerToken.id) return;
+
+  const from = speakerToken.center;
+  const to = targetToken.center;
+
+  const angleDeg = (Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI - 90;
+  const normalizedRotation = ((angleDeg % 360) + 360) % 360;
+
+  await speakerToken.document.update({ rotation: normalizedRotation });
+});
+
+
+// Fix SW encumbrance missing effect names
+Hooks.on("preCreateActiveEffect", (effect, data) => {
+  if (!data.name && data.label) {
+    effect.updateSource({ name: data.label });
+  }
+});
+
+// Custom override animations button
+Hooks.once("ready", () => {
+    window._brianFocusTargetNext = false;
+
+    if (game.ffg?.RollFFG?.prototype?.toMessage) {
+        const origToMessage = game.ffg.RollFFG.prototype.toMessage;
+        game.ffg.RollFFG.prototype.toMessage = function (...args) {
+            try {
+                const itemId = this.data?._id;
+                const speaker = args[0]?.speaker || ChatMessage.getSpeaker();
+                const actor = ChatMessage.getSpeakerActor(speaker);
+                const item = actor?.items?.get(itemId);
+                const ffgFlag = item?.getFlag("ffg-star-wars-enhancements", "attack-animation");
+
+                if (ffgFlag?.focus_target) {
+                    window._brianFocusTargetNext = true;
+                    setTimeout(() => { window._brianFocusTargetNext = false; }, 1500);
+                }
+            } catch (e) {
+                console.warn(`${MODULE_ID} | Error reading focus_target flag:`, e);
+            }
+            return origToMessage.apply(this, args);
+        };
+    }
+
+    // Adjust FXMaster's playVideo config when focus_target is true on the rolled weapon
+    if (canvas?.specials?.playVideo) {
+        const origPlayVideo = canvas.specials.playVideo.bind(canvas.specials);
+        canvas.specials.playVideo = function (config, ...rest) {
+            if (window._brianFocusTargetNext && game.user.targets.size > 0) {
+                const target = Array.from(game.user.targets)[0];
+                config.position = target.center;
+                config.anchor = { x: 0.5, y: 0.5 };
+                config.angle = 0;
+                config.scale = { x: 0.5, y: 0.5 };
+            }
+            return origPlayVideo(config, ...rest);
+        };
+    }
+});
+
+
+Hooks.on("renderItemSheetFFGV2", async (app, html, data) => {
+    if (!game.user.isGM) return;
+
+    const item = app.document ?? app.item;
+    if (!item || item.type !== "weapon") return;
+
+    const isLocked = Boolean(item.pack && game.packs.get(item.pack)?.locked);
+    const hasOldFlag = item.getFlag(MODULE_ID, "disableFFGAnim") !== undefined;
+    const isOverride = item.getFlag(MODULE_ID, "overrideFFGAnim") ?? false;
+    const ffgFlag = item.getFlag("ffg-star-wars-enhancements", "attack-animation");
+
+    // Auto-cleanup leftover flags if Override is OFF
+    if (!isLocked && !isOverride && (ffgFlag != null || hasOldFlag)) {
+        if (hasOldFlag) await item.setFlag(MODULE_ID, "disableFFGAnim", null);
+        if (ffgFlag != null) await item.setFlag("ffg-star-wars-enhancements", "attack-animation", null);
+    }
+
+    const cleanFfgFlag = isOverride && ffgFlag ? ffgFlag : {};
+    const animFile = cleanFfgFlag.animation_file ?? "";
+    const soundFile = cleanFfgFlag.sound_file ?? "";
+    const focusTarget = Boolean(cleanFfgFlag.focus_target);
+    const rawCount = cleanFfgFlag.animation_count ?? "";
+    const displayCount = rawCount === "1-0" && !animFile ? "" : rawCount;
+
+    const overrideUI = $(`
+        <div class="brian-ffg-override-wrapper" style="width: 100%; margin-top: 6px; pointer-events: auto;">
+            <div class="container flex-group-center weapon-values special">
+                <div class="resource single">
+                    <div class="attribute flex-group-center">
+                        <div class="block-background">
+                            <div class="block-title">Override FFG Anim</div>
+                            <div class="block-attribute" style="display: flex; justify-content: center; align-items: center; gap: 8px;">
+                                <a class="override-ffg-anim-btn" style="cursor: pointer; font-size: 16px; padding: 2px 6px;" title="${isLocked ? 'Unlock Compendium to edit' : 'Toggle FFG Animation Override'}">
+                                    <i class="${isOverride ? 'fas fa-check-square' : 'far fa-square'}"></i>
+                                </a>
+                                <a class="reset-ffg-anim-btn" style="cursor: pointer; font-size: 13px; color: #888; padding: 2px 4px;" title="Force Clear All FFG Animation Flags">
+                                    <i class="fas fa-broom"></i>
+                                </a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="override-ffg-fields" style="display: ${isOverride ? "block" : "none"}; margin-top: 6px; padding: 6px; border: 1px solid rgba(0,0,0,0.2); border-radius: 4px; background: rgba(0,0,0,0.04);">
+                <div class="form-group" style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                    <label style="flex: 0 0 95px; font-weight: bold; font-size: 11px;">Animation File</label>
+                    <input type="text" class="ffg-anim-path" value="${animFile}" placeholder="Blank = none (use AA/Macro)" style="flex: 1; height: 24px; font-size: 11px;">
+                    <button type="button" class="ffg-file-picker" data-type="video" data-target=".ffg-anim-path" title="Browse Video" style="flex: 0 0 28px; height: 24px; line-height: 20px; padding: 0;">
+                        <i class="fas fa-file-import"></i>
+                    </button>
+                </div>
+
+                <div class="form-group" style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                    <label style="flex: 0 0 95px; font-weight: bold; font-size: 11px;">Sound File</label>
+                    <input type="text" class="ffg-sound-path" value="${soundFile}" placeholder="Blank = silent" style="flex: 1; height: 24px; font-size: 11px;">
+                    <button type="button" class="ffg-file-picker" data-type="audio" data-target=".ffg-sound-path" title="Browse Audio" style="flex: 0 0 28px; height: 24px; line-height: 20px; padding: 0;">
+                        <i class="fas fa-file-import"></i>
+                    </button>
+                </div>
+
+                <div class="form-group" style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+                    <label style="flex: 0 0 95px; font-weight: bold; font-size: 11px;" title="Format: 1-1 for 1 shot, 1-3 for 3 shots. Leave blank for auto.">Shot Count</label>
+                    <input type="text" class="ffg-anim-count" value="${displayCount}" placeholder="e.g. 1-1 or 1-3 (blank = auto)" style="flex: 1; height: 24px; font-size: 11px;">
+                </div>
+
+                <div class="form-group" style="display: flex; align-items: center; gap: 6px;">
+                    <label style="flex: 0 0 95px; font-weight: bold; font-size: 11px;" title="Play animation centered on the target token instead of stretching a beam from the attacker.">Focus Target</label>
+                    <a class="ffg-focus-target-btn" style="cursor: pointer; font-size: 15px; padding: 1px 4px;" title="Toggle Focus Target">
+                        <i class="${focusTarget ? 'fas fa-check-square' : 'far fa-square'}"></i>
+                    </a>
+                    <span style="font-size: 11px; color: #555;">Center on target (for bites, claws, explosions)</span>
+                </div>
+            </div>
+        </div>
+    `);
+
+    const configTab = html.find('.tab[data-tab="configuration"]');
+    configTab.find(".brian-ffg-override-wrapper").remove();
+    configTab.append(overrideUI);
+
+    let currentEnabled = isOverride;
+    let currentFocusTarget = focusTarget;
+
+    const syncFlags = async (enabledState) => {
+        if (isLocked) {
+            ui.notifications.warn("This weapon is in a locked Compendium. Unlock it or edit the Actor's copy.");
+            return;
+        }
+
+        const animation_file = overrideUI.find(".ffg-anim-path").val().trim();
+        const sound_file = overrideUI.find(".ffg-sound-path").val().trim();
+        let animation_count = overrideUI.find(".ffg-anim-count").val().trim();
+
+        if (!enabledState) {
+            await item.setFlag(MODULE_ID, "overrideFFGAnim", null);
+            await item.setFlag(MODULE_ID, "disableFFGAnim", null);
+            await item.setFlag("ffg-star-wars-enhancements", "attack-animation", null);
+            return;
+        }
+
+        if (!animation_file && !animation_count) {
+            animation_count = "1-0";
+        } else if (animation_file && !animation_count) {
+            animation_count = "1-1";
+        }
+
+        await item.setFlag(MODULE_ID, "overrideFFGAnim", true);
+        if (item.getFlag(MODULE_ID, "disableFFGAnim") !== undefined) {
+            await item.setFlag(MODULE_ID, "disableFFGAnim", null);
+        }
+        await item.setFlag("ffg-star-wars-enhancements", "attack-animation", {
+            animation_file,
+            sound_file,
+            animation_count,
+            focus_target: currentFocusTarget
+        });
+    };
+
+    overrideUI.find(".override-ffg-anim-btn").on("click", async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isLocked) {
+            ui.notifications.warn("Unlock the Compendium first to modify this weapon's flags.");
+            return;
+        }
+        currentEnabled = !currentEnabled;
+        overrideUI.find(".override-ffg-anim-btn i").attr("class", currentEnabled ? "fas fa-check-square" : "far fa-square");
+        overrideUI.find(".override-ffg-fields").toggle(currentEnabled);
+        await syncFlags(currentEnabled);
+    });
+
+    overrideUI.find(".ffg-focus-target-btn").on("click", async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isLocked) return;
+        currentFocusTarget = !currentFocusTarget;
+        overrideUI.find(".ffg-focus-target-btn i").attr("class", currentFocusTarget ? "fas fa-check-square" : "far fa-square");
+        await syncFlags(currentEnabled);
+    });
+
+    overrideUI.find(".reset-ffg-anim-btn").on("click", async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isLocked) return;
+        currentEnabled = false;
+        currentFocusTarget = false;
+        overrideUI.find(".override-ffg-anim-btn i").attr("class", "far fa-square");
+        overrideUI.find(".ffg-focus-target-btn i").attr("class", "far fa-square");
+        overrideUI.find(".ffg-anim-path, .ffg-sound-path, .ffg-anim-count").val("");
+        overrideUI.find(".override-ffg-fields").hide();
+        await syncFlags(false);
+        ui.notifications.info(`Cleared all custom FFG animation flags from ${item.name}.`);
+    });
+
+    overrideUI.find(".ffg-anim-path, .ffg-sound-path, .ffg-anim-count").on("change", async (event) => {
+        event.stopPropagation();
+        await syncFlags(currentEnabled);
+    });
+
+    overrideUI.find(".ffg-file-picker").on("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const btn = event.currentTarget;
+        const targetInput = overrideUI.find(btn.dataset.target);
+        const pickerType = btn.dataset.type;
+
+        const FP = foundry.applications?.apps?.FilePicker?.implementation ?? FilePicker;
+        new FP({
+            type: pickerType,
+            current: targetInput.val(),
+            callback: async (path) => {
+                targetInput.val(path);
+                await syncFlags(currentEnabled);
+            }
+        }).render(true);
+    });
+});
+
+
+
+// Drag item from actor to sidebar
+Hooks.on("renderItemDirectory", (app, html) => {
+  const dropTarget = html.querySelector(".directory-list") ?? html;
+
+  // Guard against attaching multiple listeners if the element is reused on re-render
+  if (dropTarget.dataset.actorItemDropBound) return;
+  dropTarget.dataset.actorItemDropBound = "true";
+
+  // Use capture phase (true) to intercept before Foundry's built-in _onDrop handler
+  dropTarget.addEventListener("drop", async (event) => {
+    const data = foundry.applications.ux.TextEditor.getDragEventData(event);
+    if (data?.type !== "Item" || !data?.uuid) return;
+
+    const sourceItem = await fromUuid(data.uuid);
+    if (!(sourceItem?.parent instanceof Actor)) return;
+
+    // Stop Foundry's native directory drop handler from also creating the item
+    event.preventDefault();
+    event.stopImmediatePropagation();
+
+    const itemData = sourceItem.toObject();
+    delete itemData._id;
+
+    const folderElement = event.target.closest(".folder");
+    if (folderElement) {
+      itemData.folder = folderElement.dataset.folderId;
+    }
+
+    await Item.create(itemData);
+    ui.notifications.info(`Created blueprint item: ${itemData.name}`);
+  }, true);
+});
+
+// add custom animation options
+const DEFAULT_CUSTOM_ENTRIES = [
+    {
+        name: "Autopistol",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/Bullet_03_Regular_Orange_30ft_1600x400.webm",
+        animation_count: "",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/rifle-gunshot-99749.mp3"
+    },
+    {
+        name: "slug",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/Bullet_03_Regular_Orange_30ft_1600x400.webm",
+        animation_count: "1-3",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/rifle-gunshot-99749.mp3"
+    },
+    {
+        name: "Arquebus",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/Bullet_03_Regular_Orange_30ft_1600x400.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/rifle-gunshot-99749.mp3"
+    },
+    {
+        name: "scatter",
+        animation: "modules/jb2a_patreon/Library/Generic/Template/Line/Projectile/VolleyProjectileBullet001_001_01_Line_OrangeYellow_30ft_1600x400.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/shotgun.ogg"
+    },
+    {
+        name: "throwing dagger",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/Dagger01_01_Regular_White_30ft_1600x400.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/blfx-assets-pack01/sounds/pack6/blfx_throw_1.ogg"
+    },
+    {
+        name: "vibroknife",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Dagger02_01_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_light.ogg"
+    },
+    {
+        name: "vibroblade",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Dagger02_01_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_light.ogg"
+    },
+    {
+        name: "vibrodagger",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Dagger02_01_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_light.ogg"
+    },
+    {
+        name: "Vibrosaw",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Group01/MeleeAttack01_SwordChainSaw01_02_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibrosword",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/GreatSword01_Fire_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibro-Greatsword",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/GreatSword01_Fire_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibrospear",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Spear01_Fire_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibro-Glaive",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Glaive01_02_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibrorapier",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/Rapier01_Fire_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibro-ax",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Melee/HandAxe02_Fire_Regular_White_800x600.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_heavy.ogg"
+    },
+    {
+        name: "Vibrorang (Ranged)",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/Boomerang02_02_Regular_White_30ft_1600x400.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/blfx-assets-pack01/sounds/pack7/blfx_range_light_hammer_throw_1.ogg"
+    },
+    {
+        name: "Vibrorang (Melee)",
+        animation: "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/Boomerang02_01_Regular_White_30ft_1600x400.webm",
+        animation_count: "1-1",
+        focus_target: false,
+        sound: "modules/brianhelpers/sounds/weapons/vibro_light.ogg"
+    },
+    {
+        name: "teeth",
+        animation: "modules/blfx-assets-pack01/artwork/06-ability/bite/Bite_1_COLOR_1_1200x1200.webm",
+        animation_count: "1-1",
+        focus_target: true,
+        sound: "modules/brianhelpers/sounds/weapons/biteattack.mp3"
+    },
+    {
+        name: "jaws",
+        animation: "modules/blfx-assets-pack01/artwork/06-ability/bite/Bite_1_COLOR_1_1200x1200.webm",
+        animation_count: "1-1",
+        focus_target: true,
+        sound: "modules/brianhelpers/sounds/weapons/biteattack.mp3"
+    },
+    {
+        name: "mandibles",
+        animation: "modules/blfx-assets-pack01/artwork/06-ability/bite/Bite_1_COLOR_1_1200x1200.webm",
+        animation_count: "1-1",
+        focus_target: true,
+        sound: "modules/brianhelpers/sounds/weapons/biteattack.mp3"
+    },
+    {
+        name: "bite",
+        animation: "modules/blfx-assets-pack01/artwork/06-ability/bite/Bite_1_COLOR_1_1200x1200.webm",
+        animation_count: "1-1",
+        focus_target: true,
+        sound: "modules/brianhelpers/sounds/weapons/biteattack.mp3"
+    },
+    {
+        name: "claws",
+        animation: "modules/blfx-assets-pack01/artwork/06-ability/claw/Claw_1_ON_TARGET_COLOR_1_1200x1200.webm",
+        animation_count: "1-1",
+        focus_target: true,
+        sound: "modules/brianhelpers/sounds/weapons/scorpion-claw-attack-2.mp3"
+    },
+    {
+        name: "talons",
+        animation: "modules/blfx-assets-pack01/artwork/06-ability/claw/Claw_1_ON_TARGET_COLOR_1_1200x1200.webm",
+        animation_count: "1-1",
+        focus_target: true,
+        sound: "modules/brianhelpers/sounds/weapons/talon-swing.mp3"
+    }
+];
+
+class BrianHelpersCustomEntriesLauncher extends FormApplication {
+    static get defaultOptions() {
+        return foundry.utils.mergeObject(super.defaultOptions, {
+            id: "brianhelpers-custom-entries-launcher",
+            title: "Manage Custom Attack Entries",
+            template: "templates/hud/dialog.html"
+        });
+    }
+
+    render() {
+        openCustomAttackEntriesDialog();
+        return this;
+    }
+
+    async _updateObject() {}
+}
+
+/**
+ * Replaces the broken "[object Object]" field in FFG Enhancements' Attack Animation settings window
+ * with a proper button that opens our manager—preventing accidental data wipe on Save!
+ */
+Hooks.on("renderApplication", (app, html) => {
+    const brokenInput = html.find('input[name="ffg-star-wars-enhancements.attack-animation-custom-entries"]');
+    if (!brokenInput.length) return;
+
+    const formGroup = brokenInput.closest(".form-group");
+    formGroup.html(`
+        <label><i class="fas fa-list"></i>&nbsp;Custom Weapon Name Rules</label>
+        <div class="form-fields">
+            <button type="button" class="brian-open-custom-entries" style="width: 100%;">
+                <i class="fas fa-edit"></i> Manage Custom Attack Entries (Bite, Claws, Grenade, etc.)
+            </button>
+        </div>
+        <p class="notes">Managed via Brian Helpers to prevent "[object Object]" corruption on save.</p>
+    `);
+
+    formGroup.find(".brian-open-custom-entries").on("click", (e) => {
+        e.preventDefault();
+        openCustomAttackEntriesDialog();
+    });
+});
+
+/**
+ * Interactive UI to add, edit, delete, or seed custom attack-animation entries.
+ */
+function openCustomAttackEntriesDialog() {
+    let raw = game.settings.get("ffg-star-wars-enhancements", "attack-animation-custom-entries");
+    // Recover cleanly if the broken settings form previously corrupted it into "[object Object]"
+    let entries = Array.isArray(raw) ? foundry.utils.deepClone(raw) : [
+        {
+            name: "grenade",
+            animation: "modules/jb2a_patreon/Library/Generic/Explosion/Explosion_01_Orange_400x400.webm",
+            animation_count: "1-1",
+            focus_target: true,
+            sound: "modules/ffg-star-wars-enhancements/audio/explosion.mp3"
+        }
+    ];
+
+    const renderRows = (list) => {
+        return list.map((entry, idx) => `
+            <div class="brian-entry-row" data-idx="${idx}" style="border: 1px solid rgba(0,0,0,0.2); border-radius: 4px; padding: 6px; margin-bottom: 6px; background: rgba(0,0,0,0.03);">
+                <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 4px;">
+                    <input type="text" class="ce-name" value="${entry.name ?? ""}" placeholder="Weapon keyword (e.g. bite, flame)" style="flex: 1; height: 24px; font-weight: bold;">
+                    <input type="text" class="ce-count" value="${entry.animation_count ?? "1-1"}" placeholder="Count (1-1)" title="1-1 = 1 shot, 1-0 = 0 shots (suppress)" style="flex: 0 0 65px; height: 24px; text-align: center;">
+                    <label style="display: flex; align-items: center; gap: 3px; font-size: 11px; white-space: nowrap;" title="Center animation on target token">
+                        <input type="checkbox" class="ce-focus" ${entry.focus_target ? "checked" : ""}> Focus Target
+                    </label>
+                    <button type="button" class="ce-delete" title="Delete Rule" style="flex: 0 0 26px; height: 24px; padding: 0; color: #a00;">
+                        <i class="fas fa-trash"></i>
+                    </button>
+                </div>
+                <div style="display: flex; gap: 4px; align-items: center; margin-bottom: 4px;">
+                    <input type="text" class="ce-anim" value="${entry.animation ?? ""}" placeholder="Animation .webm path (blank = none)" style="flex: 1; height: 22px; font-size: 11px;">
+                    <button type="button" class="ce-pick" data-type="video" data-target=".ce-anim" style="flex: 0 0 26px; height: 22px; padding: 0;"><i class="fas fa-file-import"></i></button>
+                </div>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                    <input type="text" class="ce-sound" value="${entry.sound ?? ""}" placeholder="Sound .mp3/.ogg path (blank = silent)" style="flex: 1; height: 22px; font-size: 11px;">
+                    <button type="button" class="ce-pick" data-type="audio" data-target=".ce-sound" style="flex: 0 0 26px; height: 22px; padding: 0;"><i class="fas fa-file-import"></i></button>
+                </div>
+            </div>
+        `).join("");
+    };
+
+    const readRowsFromDOM = (html) => {
+        const result = [];
+        html.find(".brian-entry-row").each((_, el) => {
+            const row = $(el);
+            const name = row.find(".ce-name").val().trim();
+            if (!name) return;
+            result.push({
+                name,
+                animation: row.find(".ce-anim").val().trim(),
+                sound: row.find(".ce-sound").val().trim(),
+                animation_count: row.find(".ce-count").val().trim() || "1-1",
+                focus_target: row.find(".ce-focus").is(":checked")
+            });
+        });
+        return result;
+    };
+
+    const d = new Dialog({
+        title: "FFG Enhancements — Custom Attack Entries",
+        content: `
+            <div style="display: flex; flex-direction: column; height: 100%;">
+                <div style="font-size: 12px; margin-bottom: 8px; flex: 0 0 auto;">
+                    Matches any weapon whose name contains the keyword (case-insensitive) when no per-item flag is set.
+                    Use <strong>Count = 1-0</strong> and a blank animation to suppress FFG animations for Automated Animations weapons.
+                </div>
+                <div style="display: flex; gap: 6px; margin-bottom: 8px; flex: 0 0 auto;">
+                    <button type="button" id="ce-add-row" style="flex: 1;"><i class="fas fa-plus"></i> Add New Keyword Rule</button>
+                    <button type="button" id="ce-seed-creatures" style="flex: 1;"><i class="fas fa-paw"></i> Add default Presets</button>
+                </div>
+                <div id="ce-rows-container" style="flex: 1 1 auto; min-height: 200px; max-height: none; overflow-y: auto; padding-right: 4px;">
+                    ${renderRows(entries)}
+                </div>
+            </div>
+        `,
+        buttons: {
+            save: {
+                icon: '<i class="fas fa-save"></i>',
+                label: "Save Rules",
+                callback: async (html) => {
+                    const updated = readRowsFromDOM(html);
+                    await game.settings.set("ffg-star-wars-enhancements", "attack-animation-custom-entries", updated);
+                    ui.notifications.info(`Saved ${updated.length} custom attack animation rule(s).`);
+                }
+            },
+            cancel: {
+                icon: '<i class="fas fa-times"></i>',
+                label: "Cancel"
+            }
+        },
+        default: "save",
+        render: (html) => {
+            const container = html.find("#ce-rows-container");
+
+            const bindRowEvents = () => {
+                container.find(".ce-delete").off("click").on("click", (e) => {
+                    $(e.currentTarget).closest(".brian-entry-row").remove();
+                });
+
+                container.find(".ce-pick").off("click").on("click", (e) => {
+                    e.preventDefault();
+                    const btn = e.currentTarget;
+                    const input = $(btn).closest("div").find(btn.dataset.target);
+                    const FP = foundry.applications?.apps?.FilePicker?.implementation ?? FilePicker;
+                    new FP({
+                        type: btn.dataset.type,
+                        current: input.val(),
+                        callback: (path) => input.val(path)
+                    }).render(true);
+                });
+            };
+
+            bindRowEvents();
+
+            html.find("#ce-add-row").on("click", () => {
+                const current = readRowsFromDOM(html);
+                current.push({ name: "", animation: "", sound: "", animation_count: "1-1", focus_target: false });
+                container.html(renderRows(current));
+                bindRowEvents();
+                container.scrollTop(container[0].scrollHeight);
+            });
+
+            html.find("#ce-seed-creatures").on("click", () => {
+                const current = readRowsFromDOM(html);
+                for (const preset of DEFAULT_CUSTOM_ENTRIES) {
+                    if (!current.some(e => e.name.toLowerCase() === preset.name.toLowerCase())) {
+                        current.push(foundry.utils.deepClone(preset));
+                    }
+                }
+                container.html(renderRows(current));
+                bindRowEvents();
+                ui.notifications.info("Added Bite/Teeth/Jaws/Mandibles & Claws/Talons presets (click Save Rules to apply).");
+            });
+        }
+    }, {
+        width: 650,
+        height: 560,
+        resizable: true
+    });
+
+    d.render(true);
+}
+
+
+// Force AA on at client level
+Hooks.once("canvasReady", () => {
+    if (!game.modules.get("autoanimations")?.active) return;
+
+    setTimeout(async () => {
+        try {
+            if (game.settings.get("autoanimations", "killAllAnim") !== "on") {
+                await game.settings.set("autoanimations", "killAllAnim", "on");
+                console.log('brianhelpers | Auto-enabled Automated Animations (killAllAnim = "on")');
+            }
+        } catch (err) {
+            console.warn("brianhelpers | Could not auto-enable Automated Animations:", err);
+        }
+    }, 1500);
+});
+
+
+
+// Syncs
+/**
+ * Finds the first CompendiumCollection matching a display label.
+ * @param {string} label
+ * @returns {CompendiumCollection|undefined}
+ */
+function getCompendiumByLabel(label) {
+  return game.packs.find((p) => p.metadata.label === label);
+}
+
+const normalizeKey = (value = "") => String(value).trim().toLowerCase();
+
+/**
+ * Overwrites items in "Weapons" and "Gear" when an item with the same name and type
+ * (case-insensitive) exists in "Brian SW Items".
+ * @returns {Promise<{ weaponsUpdated: number, gearUpdated: number }>}
+ */
+async function syncBrianItemsToCompendiums() {
+  const sourcePack = getCompendiumByLabel("Brian SW Items");
+  const weaponsPack = getCompendiumByLabel("Weapons");
+  const gearPack = getCompendiumByLabel("Gear");
+
+  if (!sourcePack) {
+    ui.notifications.error('Compendium "Brian SW Items" not found.');
+    return { weaponsUpdated: 0, gearUpdated: 0 };
+  }
+
+  const targetPacks = [weaponsPack, gearPack].filter(Boolean);
+  if (!targetPacks.length) {
+    ui.notifications.warn('Neither "Weapons" nor "Gear" compendium was found.');
+    return { weaponsUpdated: 0, gearUpdated: 0 };
+  }
+
+  const sourceDocs = await sourcePack.getDocuments();
+  const sourceByNameAndType = new Map();
+  for (const doc of sourceDocs) {
+    const nameKey = normalizeKey(doc.name);
+    const typeKey = normalizeKey(doc.type);
+    const compositeKey = `${typeKey}::${nameKey}`;
+    if (nameKey && !sourceByNameAndType.has(compositeKey)) {
+      sourceByNameAndType.set(compositeKey, doc);
+    }
+  }
+
+  let weaponsUpdated = 0;
+  let gearUpdated = 0;
+
+  for (const pack of targetPacks) {
+    const wasLocked = pack.locked;
+    if (wasLocked) await pack.configure({ locked: false });
+
+    try {
+      const targetDocs = await pack.getDocuments();
+      const updates = [];
+
+      for (const existing of targetDocs) {
+        const nameKey = normalizeKey(existing.name);
+        const typeKey = normalizeKey(existing.type);
+        const replacement = sourceByNameAndType.get(`${typeKey}::${nameKey}`);
+        if (!replacement) continue;
+
+        // Clone source data and preserve the existing compendium document _id
+        const data = replacement.toObject();
+        data._id = existing.id;
+        delete data.folder;
+        delete data.sort;
+
+        updates.push(data);
+      }
+
+      if (updates.length) {
+        await Item.updateDocuments(updates, { pack: pack.collection });
+        if (pack === weaponsPack) weaponsUpdated = updates.length;
+        if (pack === gearPack) gearUpdated = updates.length;
+      }
+    } finally {
+      if (wasLocked) await pack.configure({ locked: true });
+    }
+  }
+
+  ui.notifications.info(
+    `Synced from "Brian SW Items": ${weaponsUpdated} in Weapons, ${gearUpdated} in Gear.`
+  );
+  return { weaponsUpdated, gearUpdated };
+}
+
+/**
+ * Updates embedded items on all world actors and all actors in "Star Wars Adversaries"
+ * to match items in "Weapons" and "Gear" by name and item type (case-insensitive).
+ * @returns {Promise<{ worldItemsUpdated: number, adversaryItemsUpdated: number }>}
+ */
+async function updateActorsFromWeaponsAndGear() {
+  const weaponsPack = getCompendiumByLabel("Weapons");
+  const gearPack = getCompendiumByLabel("Gear");
+  const adversariesPack = getCompendiumByLabel("Star Wars Adversaries");
+
+  const referenceByNameAndType = new Map();
+
+  for (const pack of [weaponsPack, gearPack].filter(Boolean)) {
+    const docs = await pack.getDocuments();
+    for (const doc of docs) {
+      const nameKey = normalizeKey(doc.name);
+      const typeKey = normalizeKey(doc.type);
+      const compositeKey = `${typeKey}::${nameKey}`;
+
+      if (nameKey && !referenceByNameAndType.has(compositeKey)) {
+        referenceByNameAndType.set(compositeKey, doc);
+      }
+    }
+  }
+
+  if (!referenceByNameAndType.size) {
+    ui.notifications.warn('No reference items found in "Weapons" or "Gear".');
+    return { worldItemsUpdated: 0, adversaryItemsUpdated: 0 };
+  }
+
+  /**
+   * Helper that updates matching embedded items on a single Actor document.
+   * @param {Actor} actor
+   * @param {string|null} packCollection
+   * @returns {Promise<number>}
+   */
+  async function updateSingleActorItems(actor, packCollection = null) {
+    const itemUpdates = [];
+
+    for (const ownedItem of actor.items) {
+      const nameKey = normalizeKey(ownedItem.name);
+      const typeKey = normalizeKey(ownedItem.type);
+      const ref = referenceByNameAndType.get(`${typeKey}::${nameKey}`);
+      if (!ref) continue;
+
+      const freshData = ref.toObject();
+      freshData._id = ownedItem.id;
+      // Preserve owned-item state if needed (e.g., equipped/quantity), or overwrite fully:
+      // Uncomment the next two lines if you want to keep existing quantity/equipped flags:
+      // if ("quantity" in (ownedItem.system ?? {})) freshData.system.quantity = ownedItem.system.quantity;
+      // if ("equipped" in (ownedItem.system ?? {})) freshData.system.equipped = ownedItem.system.equipped;
+
+      itemUpdates.push(freshData);
+    }
+
+    if (!itemUpdates.length) return 0;
+
+    await actor.updateEmbeddedDocuments("Item", itemUpdates, {
+      pack: packCollection ?? undefined
+    });
+    return itemUpdates.length;
+  }
+
+  let worldItemsUpdated = 0;
+  for (const actor of game.actors) {
+    worldItemsUpdated += await updateSingleActorItems(actor, null);
+  }
+
+  let adversaryItemsUpdated = 0;
+  if (adversariesPack) {
+    const wasLocked = adversariesPack.locked;
+    if (wasLocked) await adversariesPack.configure({ locked: false });
+
+    try {
+      const adversaries = await adversariesPack.getDocuments();
+      for (const adversary of adversaries) {
+        adversaryItemsUpdated += await updateSingleActorItems(
+          adversary,
+          adversariesPack.collection
+        );
+      }
+    } finally {
+      if (wasLocked) await adversariesPack.configure({ locked: true });
+    }
+  } else {
+    ui.notifications.warn('Compendium "Star Wars Adversaries" not found.');
+  }
+
+  ui.notifications.info(
+    `Updated actor items: ${worldItemsUpdated} on world actors, ${adversaryItemsUpdated} in Star Wars Adversaries.`
+  );
+  return { worldItemsUpdated, adversaryItemsUpdated };
+}
+
+/**
+ * Imports Automated Animations rules from the module JSON file,
+ * overwriting existing entries with matching labels so no duplicates are created.
+ * @returns {Promise<{ imported: number }>}
+ */
+async function importAutomatedAnimationsSettings() {
+  const AA_MODULE_ID = "autoanimations";
+  const JSON_PATH = "modules/brianhelpers/settings/fvtt-AutomatedAnimations-starwarsffg.json";
+
+  if (!game.modules.get(AA_MODULE_ID)?.active) {
+    ui.notifications.warn("Automated Animations module is not active; skipping AA import.");
+    return { imported: 0 };
+  }
+
+  let importData;
+  try {
+    const response = await fetch(JSON_PATH);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} (${response.statusText})`);
+    }
+    importData = await response.json();
+  } catch (err) {
+    console.error("Brian Helpers | Failed to load AA JSON:", err);
+    ui.notifications.error(`Failed to load AA settings file: ${JSON_PATH}`);
+    return { imported: 0 };
+  }
+
+  const aaCategories = ["melee", "range", "ontoken", "templatefx", "aura", "preset", "aefx"];
+  const normalize = (v = "") => String(v).trim().toLowerCase();
+  let importedCount = 0;
+
+  for (const category of aaCategories) {
+    const settingKey = `aaAutorec-${category}`;
+    const incomingEntries = Array.isArray(importData[category]) ? importData[category] : null;
+    if (!incomingEntries?.length) continue;
+
+    // Build a map of existing entries keyed by normalized label (or id as fallback)
+    const currentEntries = game.settings.get(AA_MODULE_ID, settingKey) ?? [];
+    const mergedMap = new Map();
+
+    for (const entry of currentEntries) {
+      const key = normalize(entry.label) || entry.id;
+      if (key) mergedMap.set(key, entry);
+    }
+
+    // Overwrite matching entries in-place, or add new ones (prevents duplicates)
+    for (const entry of incomingEntries) {
+      const key = normalize(entry.label) || entry.id;
+      if (!key) continue;
+
+      const existing = mergedMap.get(key);
+      mergedMap.set(key, existing ? { ...entry, id: existing.id } : entry);
+      importedCount++;
+    }
+
+    await game.settings.set(AA_MODULE_ID, settingKey, Array.from(mergedMap.values()));
+  }
+
+  ui.notifications.info(
+    `Imported ${importedCount} Automated Animations entries (duplicates overwritten).`
+  );
+  return { imported: importedCount };
+}
+
+async function runModuleItemSync() {
+  await syncBrianItemsToCompendiums();
+  await updateActorsFromWeaponsAndGear();
+  await importAutomatedAnimationsSettings();
+}
+
+
+
+
+// animation shooting helper
+
+/**
+ * Fires a randomized volley of ranged shots from sourceToken toward target(s),
+ * driven by the latest matching Star Wars FFG roll card for the given item.
+ *
+ * @param {Item} item - The weapon/item document being fired.
+ * @param {Object} [options] - Optional overrides and shot settings.
+ * @param {Token} [options.sourceToken] - Firing token (defaults to first controlled token).
+ * @param {Token|Token[]} [options.targetToken] - Target token or array of tokens (defaults to current user targets).
+ * @param {string} [options.fireanimation] - Sequencer file/database path for the projectile/bolt.
+ * @param {string} [options.firesound] - Audio file path played per shot.
+ * @param {string|null} [options.impactanimation] - Sequencer database/file path for impact (null/empty to disable).
+ * @param {string|null} [options.impactsound] - Audio file path for impact (null/empty for none).
+ * @param {number} [options.rateOfFire=300] - Base delay in ms between shots.
+ * @param {number} [options.maxShotsFired=6] - Maximum base shots in a single volley.
+ * @param {number} [options.minSHotsFired=2] - Minimum base shots in a single volley (also supports minShotsFired).
+ * @returns {Promise<void>}
+ */
+globalThis.fireShotVolley = async function fireShotVolley(item, options = {}) {
+  if (!item) {
+    ui.notifications.warn("fireShotVolley: Missing item.");
+    return;
+  }
+
+  function resolveToken(raw) {
+    if (!raw) return null;
+    if (typeof raw === "string") {
+      const doc = fromUuidSync(raw);
+      return doc?.object ?? canvas.tokens.get(raw) ?? null;
+    }
+    if (raw.object) return raw.object; // TokenDocument -> Token placeable
+    return raw;
+  }
+
+  const sourceToken = resolveToken(options.sourceToken) ?? canvas.tokens.controlled[0] ?? null;
+  if (!sourceToken) {
+    ui.notifications.warn("fireShotVolley: No sourceToken found or controlled.");
+    return;
+  }
+
+  let rawTargets = [];
+  if (Array.isArray(options.targetToken)) {
+    rawTargets = options.targetToken;
+  } else if (options.targetToken) {
+    rawTargets = [options.targetToken];
+  } else {
+    rawTargets = Array.from(game.user.targets);
+  }
+
+  const targets = rawTargets.map(resolveToken).filter(Boolean);
+  if (!targets.length) {
+    ui.notifications.warn("fireShotVolley: No targetToken found or targeted.");
+    return;
+  }
+
+  const fireanimation =
+    options.fireanimation ??
+    "modules/jb2a_patreon/Library/Generic/Weapon_Attacks/Ranged/LaserShot_01_Regular_Blue_30ft_1600x400.webm";
+  const firesound =
+    options.firesound ??
+    "modules/brianhelpers/sounds/weapons/Heavy_Blaster_2A.ogg";
+  const impactanimation =
+    options.impactanimation !== undefined
+      ? options.impactanimation
+      : "jaamod.misc.welder_sparks";
+  const impactsound = options.impactsound ?? null;
+
+  const rateOfFire = Math.max(40, Number(options.rateOfFire ?? 200) || 200);
+  const maxShotsFired = Math.max(1, Number(options.maxShotsFired ?? 6) || 6);
+  const minShotsRaw = options.minSHotsFired ?? options.minShotsFired ?? 2;
+  const minShotsFired = Math.max(1, Math.min(maxShotsFired, Number(minShotsRaw) || 2));
+
+  const rollEval = await _evaluateLatestWeaponRollCardAsync(item);
+  const isHit = rollEval.isHit;
+  const successes = rollEval.successes;
+
+  const baseShots = _randInt(minShotsFired, maxShotsFired);
+  const minionQty = Number(sourceToken.actor?.system?.quantity?.value ?? 0);
+  const extraMinionShots = minionQty > 1 ? _randInt(1, minionQty) : 0;
+  const totalShots = baseShots + extraMinionShots;
+  const isMultiMinion = minionQty > 1;
+
+  function getTokenRect(tok) {
+    const gridSize = canvas.grid?.size ?? 100;
+    const b = tok?.bounds;
+    const doc = tok?.document ?? tok ?? {};
+
+    const w = b && Number.isFinite(b.width) && b.width > 0
+      ? b.width
+      : (Number(tok?.w) > 0 ? Number(tok.w) : (Number(doc.width) || 1) * gridSize);
+    const h = b && Number.isFinite(b.height) && b.height > 0
+      ? b.height
+      : (Number(tok?.h) > 0 ? Number(tok.h) : (Number(doc.height) || 1) * gridSize);
+
+    const x = b && Number.isFinite(b.x) ? b.x : (Number.isFinite(Number(tok?.x)) ? Number(tok.x) : (Number(doc.x) || 0));
+    const y = b && Number.isFinite(b.y) ? b.y : (Number.isFinite(Number(tok?.y)) ? Number(tok.y) : (Number(doc.y) || 0));
+
+    const cx = tok?.center && Number.isFinite(tok.center.x) ? tok.center.x : x + w / 2;
+    const cy = tok?.center && Number.isFinite(tok.center.y) ? tok.center.y : y + h / 2;
+
+    return { x, y, w, h, cx, cy };
+  }
+
+  function getOriginPoint(tok, spreadEnabled) {
+    const rect = getTokenRect(tok);
+    if (!spreadEnabled) return { x: rect.cx, y: rect.cy };
+
+    const padX = rect.w * 0.18;
+    const padY = rect.h * 0.18;
+    const minX = rect.x + padX;
+    const maxX = rect.x + rect.w - padX;
+    const minY = rect.y + padY;
+    const maxY = rect.y + rect.h - padY;
+
+    if (maxX <= minX || maxY <= minY) return { x: rect.cx, y: rect.cy };
+    return {
+      x: _randFloat(minX, maxX),
+      y: _randFloat(minY, maxY)
+    };
+  }
+
+  // Returns { impact: { x, y }, stretch: { x, y } } so impacts stay inside the
+  // buffered target box while the blaster bolt stretches far enough to reach the token
+  function getHitDestinations(origin, tok) {
+    const rect = getTokenRect(tok);
+    const gridSize = canvas.grid?.size ?? 100;
+    const dx = rect.cx - origin.x;
+    const dy = rect.cy - origin.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const perpX = -uy;
+    const perpY = ux;
+
+    const padX = rect.w * 0.2;
+    const padY = rect.h * 0.2;
+    const minX = rect.x + padX;
+    const maxX = rect.x + rect.w - padX;
+    const minY = rect.y + padY;
+    const maxY = rect.y + rect.h - padY;
+
+    const rawX = rect.cx + perpX * _randFloat(-rect.h * 0.25, rect.h * 0.25);
+    const rawY = rect.cy + perpY * _randFloat(-rect.w * 0.25, rect.w * 0.25);
+
+    const hitX = (maxX > minX) ? Math.min(maxX, Math.max(minX, rawX)) : rect.cx;
+    const hitY = (maxY > minY) ? Math.min(maxY, Math.max(minY, rawY)) : rect.cy;
+
+    const sizeDim = Math.max(rect.w, rect.h);
+    const stretchLead = gridSize * _randFloat(0.9, 1.4) + sizeDim * _randFloat(0.25, 0.45);
+
+    return {
+      impact: { x: hitX, y: hitY },
+      stretch: { x: hitX + ux * stretchLead, y: hitY + uy * stretchLead }
+    };
+  }
+
+  function getOvershootMissPoint(origin, tok) {
+    const rect = getTokenRect(tok);
+    const dx = rect.cx - origin.x;
+    const dy = rect.cy - origin.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const perpX = -uy;
+    const perpY = ux;
+
+    const gridSize = canvas.grid?.size ?? 100;
+    const halfDiag = Math.hypot(rect.w, rect.h) * 0.5;
+
+    const pastTargetDist = (dist*1.4) + halfDiag + _randFloat(gridSize * 2.2, gridSize * 4.2);
+    const lateralOffset = _randFloat(gridSize * 0.9, gridSize * 2.2) * (Math.random() < 0.5 ? -1 : 1);
+
+    return {
+      x: origin.x + ux * pastTargetDist + perpX * lateralOffset,
+      y: origin.y + uy * pastTargetDist + perpY * lateralOffset
+    };
+  }
+
+  function getFollowUpMissChance(successCount) {
+    const clamped = Math.max(0, Number(successCount) || 0);
+    return Math.max(0.06, 0.42 * Math.exp(-0.42 * clamped));
+  }
+
+  const seq = new Sequence();
+  let elapsedDelay = 0;
+
+  for (let shotIdx = 0; shotIdx < totalShots; shotIdx++) {
+    const primaryTarget = targets[shotIdx % targets.length];
+    const origin = getOriginPoint(sourceToken, isMultiMinion);
+
+    let shotHits;
+    if (!isHit) {
+      shotHits = false;
+    } else if (shotIdx === 0) {
+      shotHits = true;
+    } else {
+      shotHits = Math.random() >= getFollowUpMissChance(successes);
+    }
+
+    const hitTargets = shotHits ? getHitDestinations(origin, primaryTarget) : null;
+    const stretchDestination = shotHits
+      ? hitTargets.stretch
+      : getOvershootMissPoint(origin, primaryTarget);
+
+    if (firesound) {
+      seq
+        .sound()
+		.volume(0.65)
+        .file(firesound)
+        .delay(elapsedDelay);
+    }
+
+    seq
+      .effect()
+      .file(fireanimation)
+      .atLocation(origin)
+      .stretchTo(stretchDestination, { onlyX: true })
+      .scale({ x: 1, y: 0.35 })
+      .delay(elapsedDelay);
+
+    if (shotHits && impactanimation) {
+      const impactDelay = elapsedDelay + 100;
+      seq
+        .effect()
+        .file(impactanimation)
+        .atLocation(hitTargets.impact)
+        .anchor(0.5)
+		.scale(0.5)
+        .rotateTowards(origin)
+        .delay(impactDelay)
+        .duration(1000)
+        .fadeOut(150);
+
+      if (impactsound) {
+        seq
+          .sound()
+          .file(impactsound)
+          .delay(impactDelay);
+      }
+    }
+
+    const jitterFactor = _randFloat(0.75, 1.25);
+    elapsedDelay += Math.max(40, Math.round(rateOfFire * jitterFactor));
+  }
+
+  await seq.play();
+};
+
+/**
+ * Finds the most recent Star Wars FFG roll card matching the given item's ID and/or name,
+ * and extracts hit/miss status and net success count.
+ */
+ async function _evaluateLatestWeaponRollCardAsync(item, { timeoutMs = 500, intervalMs = 50 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    const res = _evaluateLatestWeaponRollCard(item);
+    // If we found a matching card (messageId is not null), return right away
+    if (res.messageId) return res;
+
+    if (Date.now() >= deadline) return res;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+function _evaluateLatestWeaponRollCard(item) {
+  const messages = Array.from(game.messages?.contents ?? []).slice().reverse();
+
+  for (const msg of messages) {
+    const msgLi = document.querySelector(
+      `[data-message-id="${CSS.escape(msg.id)}"]`
+    );
+    const domContentHtml = msgLi?.querySelector(".message-content")?.innerHTML ?? "";
+    const msgContent = String(msg.content ?? "");
+
+    // Prefer DOM HTML when it contains the card markup, since msg.content can be "0" or empty
+    const rawHtml = domContentHtml.includes("item-display") || domContentHtml.includes("dice-roll")
+      ? domContentHtml
+      : (msgContent.includes("item-display") || msgContent.includes("dice-roll")
+          ? msgContent
+          : (domContentHtml || msgContent));
+
+    if (!rawHtml.includes("item-display") && !rawHtml.includes("dice-roll")) {
+      continue;
+    }
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${rawHtml}</div>`, "text/html");
+    const itemDisplay = doc.querySelector(".item-display");
+    if (!itemDisplay) {
+      continue;
+    }
+
+    const cardItemId = (itemDisplay.getAttribute("data-item-id") ?? "").trim();
+    const cardItemName = (itemDisplay.querySelector(".item-name")?.textContent ?? "").trim();
+
+    const idMatches = Boolean(cardItemId && item?.id && cardItemId === item.id);
+    const nameMatches = Boolean(cardItemName && item?.name && cardItemName === item.name);
+
+    // Require matching name, and if data-item-id is present on both, require matching ID too
+    if (!nameMatches || (cardItemId && item?.id && !idMatches)) {
+      continue;
+    }
+
+    const hasMissBanner = Boolean(doc.querySelector(".item-display .item-miss"));
+    const liElements = Array.from(doc.querySelectorAll(".dice-result > ul > li"));
+    const liTexts = liElements.map((el) => (el.textContent ?? "").trim());
+    const joinedText = liTexts.join(" ").toLowerCase();
+
+    const hasSuccessClass = liElements.some((el) => el.classList.contains("roll-success"));
+    const hasFailureClass = liElements.some((el) => el.classList.contains("roll-failure"));
+
+    let successes = 0;
+    let failures = 0;
+
+    for (const line of liTexts) {
+      const successMatch = line.match(/^Successes?:\s*(-?\d+)/i);
+      if (successMatch) {
+        successes = Number(successMatch[1]) || 0;
+      }
+
+      const failureMatch = line.match(/^Failures?:\s*(-?\d+)/i);
+      if (failureMatch) {
+        failures = Number(failureMatch[1]) || 0;
+      }
+    }
+
+    const explicitFailure =
+      hasMissBanner ||
+      hasFailureClass ||
+      failures > 0 ||
+      joinedText.includes("miss!") ||
+      joinedText.includes("check failed") ||
+      joinedText.includes("failed") ||
+      joinedText.includes("unsuccessful");
+
+    const isHit = explicitFailure
+      ? false
+      : hasSuccessClass || successes > 0;
+
+    return { isHit, successes, failures, messageId: msg.id };
+  }
+
+  console.warn("[RollCardDebug] -> No matching card found! Falling back to isHit: false for:", item?.name);
+  return { isHit: false, successes: 0, failures: 0, messageId: null };
+}
+
+function _randInt(min, max) {
+  const lo = Math.ceil(Math.min(min, max));
+  const hi = Math.floor(Math.max(min, max));
+  return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+}
+
+function _randFloat(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+
+// set anim on unconfigured blasters
+Hooks.on("preCreateItem", (item, data, options, userId) => {
+  // Only run for the user performing the creation
+  if (userId !== game.user.id) return;
+
+  // Allow world Items (Items sidebar) and Actor-embedded Items
+  if (item?.parent && item.parent.documentName !== "Actor") return;
+
+  const skillName = item.system?.skill?.value;
+  if (skillName !== "Ranged: Light" && skillName !== "Ranged: Heavy") return;
+
+  // Check if "blaster" appears anywhere in the item's name, system description, or keywords/tags
+  const searchableText = [
+    item.name ?? "",
+    item.system?.description ?? "",
+    item.system?.keywords ?? "",
+    Array.isArray(item.system?.keywords) ? item.system.keywords.join(" ") : ""
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  const hasBlasterKeyword = /\bblaster\b/i.test(searchableText);
+  if (!hasBlasterKeyword) return;
+
+  // Check if `animFile` already exists on the item or inside the enhancement flag
+  const existingAnimBlock =
+    item.flags?.["ffg-star-wars-enhancements"]?.["attack-animation"];
+  const hasAnimFileKey =
+    Object.prototype.hasOwnProperty.call(item.flags ?? {}, "animFile") ||
+    Object.prototype.hasOwnProperty.call(existingAnimBlock ?? {}, "animFile");
+
+  if (hasAnimFileKey) return;
+
+  // Check if item has "Stun Setting Quality" in system.itemmodifier and no existing itemacro
+  const modifiers = Array.isArray(item.system?.itemmodifier)
+    ? item.system.itemmodifier
+    : [];
+  const hasStunSetting = modifiers.some(
+    (mod) => (mod?.name ?? "").trim() === "Stun Setting Quality"
+  );
+
+  const existingItemacro = item.flags?.itemacro;
+  const hasExistingMacro = Boolean(
+    existingItemacro &&
+      typeof existingItemacro === "object" &&
+      (existingItemacro.macro?.command ||
+        existingItemacro.command ||
+        existingItemacro.name)
+  );
+
+  const updates = {
+    "flags.brianhelpers": {
+      overrideFFGAnim: true
+    }
+  };
+
+  if (existingAnimBlock && typeof existingAnimBlock === "object") {
+    updates["flags.ffg-star-wars-enhancements.attack-animation"] = {
+      animation_file: existingAnimBlock.animation_file ?? "",
+      sound_file: existingAnimBlock.sound_file ?? "",
+      animation_count: existingAnimBlock.animation_count ?? "1-0",
+      focus_target: existingAnimBlock.focus_target ?? false
+    };
+  } else {
+    updates["flags.ffg-star-wars-enhancements.attack-animation"] = {
+      animation_file: "",
+      sound_file: "",
+      animation_count: "1-0",
+      focus_target: false
+    };
+  }
+
+  if (hasStunSetting && !hasExistingMacro) {
+    updates["flags.itemacro"] = {
+      macro: {
+        name: "Blaster setting",
+        type: "script",
+        scope: "global",
+        command: `const targetItem = typeof item !== "undefined" ? item : null;\nif (!targetItem) return ui.notifications.warn("No target item found.");\n\nconst currentMode = targetItem.getFlag("world", "fireMode") ?? "blaster";\n\nconst setting = await foundry.applications.api.DialogV2.wait({\n  window: { title: \`\${targetItem.name}: Fire Mode\` },\n  content: \`<p>Select firing mode for <strong>\${targetItem.name}</strong>:</p>\`,\n  buttons: [\n    {\n      action: "stun",\n      label: "Stun",\n      icon: "fa-solid fa-bolt",\n      default: currentMode === "stun"\n    },\n    {\n      action: "blaster",\n      label: "Blaster",\n      icon: "fa-solid fa-fire",\n      default: currentMode !== "stun"\n    }\n  ],\n  rejectClose: false\n});\n\nif (!setting) return;\n\nawait targetItem.setFlag("world", "fireMode", setting);\nui.notifications.info(\`\${targetItem.name} set to \${setting.toUpperCase()} mode.\`);\n\n// Launch the starwarsffg Dice Pool dialog directly if a target is active\nif (game.user.targets.size > 0 && targetItem.actor) {\n  await game.ffg.DiceHelpers.rollItem(targetItem.id, targetItem.actor.id);\n}`,
+        author: game.user?.id ?? "BhTBtMRQREdSZDGP",
+        _id: null,
+        img: "icons/svg/dice-target.svg",
+        folder: null,
+        sort: 0,
+        ownership: {
+          default: 0
+        },
+        flags: {},
+        _stats: {
+          coreVersion: "13.351",
+          systemId: "starwarsffg",
+          systemVersion: "2.0.4",
+          lastModifiedBy: null,
+          compendiumSource: null,
+          duplicateSource: null,
+          exportSource: null
+        }
+      }
+    };
+  }
+
+  item.updateSource(updates);
+});
+
+
+globalThis.getGrenadeDestination = async function getGrenadeDestination({
+  item,
+  sourceToken,
+  crosshairConfig = null,
+  options = {}
+} = {}) {
+  if (!sourceToken) {
+    ui.notifications.warn("Select a source token first.");
+    return null;
+  }
+
+  const moduleId = options.moduleId ?? (typeof MODULE_ID !== "undefined" ? MODULE_ID : "brianhelpers");
+  let autoCalcEnabled = true;
+  try {
+    autoCalcEnabled = Boolean(game.settings.get(moduleId, "autoCalcGrenadeDestination"));
+  } catch (err) {
+    console.warn(`[getGrenadeDestination] Could not read setting "${moduleId}.autoCalcGrenadeDestination":`, err);
+  }
+
+  const shouldAutomate = autoCalcEnabled && !game.user.isGM;
+
+  const originPt = sourceToken.center ?? {
+    x: sourceToken.x + (sourceToken.w ?? canvas.grid.size) / 2,
+    y: sourceToken.y + (sourceToken.h ?? canvas.grid.size) / 2
+  };
+
+  const gridSize = options.gridSize ?? canvas?.grid?.size ?? 100;
+
+  if (!shouldAutomate) {
+    const note = ui.notifications.info(
+      "Set the location of the grenade depending on your roll and GM feedback",
+      { permanent: true }
+    );
+    setTimeout(() => ui.notifications.remove(note), 45000);
+
+    const activeCrosshairConfig = crosshairConfig ?? {
+      icon: {
+        texture: "SW-icons/thermaldetonator.png",
+        borderVisible: false,
+      },
+      location: {
+        obj: sourceToken,
+        showRange: true,
+        wallBehavior: Sequencer.Crosshair.PLACEMENT_RESTRICTIONS.LINE_OF_SIGHT,
+        displayRangePoly: false,
+        limitMaxRange: 14,
+      },
+    };
+
+    const crosshairDest = await Sequencer.Crosshair.show(activeCrosshairConfig);
+    ui.notifications.remove(note);
+
+    if (!crosshairDest || crosshairDest.cancelled) {
+      return {
+        x: null,
+        y: null,
+        cancelled: true,
+        automated: false,
+        scattered: false,
+        rollResult: null
+      };
+    }
+
+    return {
+      x: crosshairDest.x,
+      y: crosshairDest.y,
+      cancelled: false,
+      automated: false,
+      scattered: false,
+      rollResult: null
+    };
+  }
+
+  const targetToken = game.user.targets?.first() ?? null;
+  let tx;
+  let ty;
+
+  if (targetToken) {
+    const tCenter = targetToken.center ?? {
+      x: targetToken.x + (targetToken.w ?? gridSize) / 2,
+      y: targetToken.y + (targetToken.h ?? gridSize) / 2
+    };
+    tx = tCenter.x;
+    ty = tCenter.y;
+  } else {
+    const defaultGridDist = options.defaultAimGridUnits ?? 4;
+    const distPx = defaultGridDist * gridSize;
+    const angleRad = typeof sourceToken.document?.rotation === "number"
+      ? (sourceToken.document.rotation - 90) * (Math.PI / 180)
+      : 0;
+    tx = originPt.x + Math.cos(angleRad) * distPx;
+    ty = originPt.y + Math.sin(angleRad) * distPx;
+  }
+
+  const evalFn = globalThis._evaluateLatestWeaponRollCard ?? (typeof _evaluateLatestWeaponRollCard === "function" ? _evaluateLatestWeaponRollCard : null);
+  const rollResult = evalFn
+    ? evalFn(item)
+    : { isHit: false, successes: 0, failures: 0, messageId: null };
+
+
+  const minWallHeight = options.minWallHeight ?? 3;
+  const wallPaddingPx = options.wallPaddingPx ?? Math.max(6, gridSize * 0.1);
+
+  const clampToTallWalls = (x1, y1, x2, y2) => {
+    const walls = canvas?.scene?.walls?.contents ?? [];
+    const segDx = x2 - x1;
+    const segDy = y2 - y1;
+    const segLen = Math.hypot(segDx, segDy);
+    if (!walls.length || segLen < 1e-4) {
+      return { x: x2, y: y2, blocked: false, wallId: null };
+    }
+
+    const isTallEnough = (wallDoc) => {
+      const wh = wallDoc.flags?.["wall-height"] ?? {};
+      const rawTop = wh.top ?? wallDoc.top ?? null;
+      const rawBottom = wh.bottom ?? wallDoc.bottom ?? null;
+      const top = rawTop === null || rawTop === undefined || rawTop === "" ? null : Number(rawTop);
+      const bottom = rawBottom === null || rawBottom === undefined || rawBottom === "" ? null : Number(rawBottom);
+
+      if (top === null && bottom === null) return true;
+      if (top !== null && Number.isFinite(top) && bottom !== null && Number.isFinite(bottom)) {
+        return (top - bottom) >= minWallHeight;
+      }
+      if (top !== null && Number.isFinite(top)) {
+        return top >= minWallHeight;
+      }
+      return true;
+    };
+
+    let bestT = 1;
+    let hitWall = null;
+
+    for (const wallDoc of walls) {
+      if (wallDoc.door > 0 && wallDoc.ds === CONST.WALL_DOOR_STATES.OPEN) continue;
+      if (!isTallEnough(wallDoc)) continue;
+
+      const c = wallDoc.c;
+      if (!Array.isArray(c) || c.length < 4) continue;
+
+      const [x3, y3, x4, y4] = c;
+      const sx = x4 - x3;
+      const sy = y4 - y3;
+      const denom = segDx * sy - segDy * sx;
+      if (Math.abs(denom) < 1e-7) continue;
+
+      const qpx = x3 - x1;
+      const qpy = y3 - y1;
+      const t = (qpx * sy - qpy * sx) / denom;
+      const u = (qpx * segDy - qpy * segDx) / denom;
+
+      if (t >= 0 && t <= bestT && u >= 0 && u <= 1) {
+        bestT = t;
+        hitWall = wallDoc;
+      }
+    }
+
+    if (!hitWall) {
+      return { x: x2, y: y2, blocked: false, wallId: null };
+    }
+
+    const backOff = Math.min(bestT, wallPaddingPx / segLen);
+    const clampedT = Math.max(0, bestT - backOff);
+    return {
+      x: x1 + segDx * clampedT,
+      y: y1 + segDy * clampedT,
+      blocked: true,
+      wallId: hitWall.id
+    };
+  };
+
+  if (rollResult.isHit) {
+    const hitClamped = clampToTallWalls(originPt.x, originPt.y, tx, ty);
+    return {
+      x: hitClamped.x,
+      y: hitClamped.y,
+      cancelled: false,
+      automated: true,
+      scattered: false,
+      blockedByWall: hitClamped.blocked,
+      blockingWallId: hitClamped.wallId,
+      rollResult
+    };
+  }
+
+  const failures = Math.max(0, Number(rollResult.failures) || 0);
+  const baseScatterPx = (options.baseScatterGridUnits ?? 1.5) * gridSize;
+  const perFailurePx = (options.perFailureScatterGridUnits ?? 0.6) * gridSize;
+  const lateralSpreadRatio = options.lateralSpreadRatio ?? 0.65;
+
+  let dirX = tx - originPt.x;
+  let dirY = ty - originPt.y;
+  const throwDist = Math.hypot(dirX, dirY);
+
+  if (throwDist > 1e-4) {
+    dirX /= throwDist;
+    dirY /= throwDist;
+  } else {
+    const fallbackAngle = Math.random() * Math.PI * 2;
+    dirX = Math.cos(fallbackAngle);
+    dirY = Math.sin(fallbackAngle);
+  }
+
+  const perpX = -dirY;
+  const perpY = dirX;
+
+  // Higher failure counts guarantee a larger pullback fraction of the throw distance
+  // e.g., 1 failure pulls back ~5-35%, 3 failures ~25-60%, 5 failures ~45-85% toward the attacker
+  const minShortFraction = Math.min(0.65, Math.max(0, (failures - 1) * 0.12));
+  const maxShortFraction = Math.min(0.9, 0.25 + failures * 0.13);
+  const shortFraction = minShortFraction + Math.random() * (maxShortFraction - minShortFraction);
+  const bias = -shortFraction;
+
+  const scatterMagnitude = baseScatterPx + failures * perFailurePx;
+  const radialOffset = throwDist > 1e-4
+    ? -(throwDist * shortFraction)
+    : -scatterMagnitude;
+
+  const rawLateral = (Math.random() + Math.random()) - 1;
+  const lateralOffset = rawLateral * scatterMagnitude * lateralSpreadRatio;
+
+  const dx = dirX * radialOffset + perpX * lateralOffset;
+  const dy = dirY * radialOffset + perpY * lateralOffset;
+
+  const rawFinalX = tx + dx;
+  const rawFinalY = ty + dy;
+  const clamped = clampToTallWalls(originPt.x, originPt.y, rawFinalX, rawFinalY);
+
+  console.log("[getGrenadeDestination Scatter]", {
+    failures,
+    bias,
+    shortFraction,
+    scatterMagnitude,
+    radialOffset,
+    lateralOffset,
+    dx,
+    dy,
+    rawFinalX,
+    rawFinalY,
+    finalX: clamped.x,
+    finalY: clamped.y,
+    blockedByWall: clamped.blocked,
+    blockingWallId: clamped.wallId
+  });
+
+  return {
+    x: clamped.x,
+    y: clamped.y,
+    cancelled: false,
+    automated: true,
+    scattered: true,
+    blockedByWall: clamped.blocked,
+    blockingWallId: clamped.wallId,
+    rollResult
+  };
+};
