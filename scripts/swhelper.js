@@ -500,30 +500,62 @@ function registerItemActiveEffectsTab() {
 
 Hooks.once("ready", () => {
   registerItemActiveEffectsTab();
-  game.socket.on(`module.${MODULE_ID}`, async (payload) => {
-    console.log("[GM Socket Received]", {
-      channel: `module.${MODULE_ID}`,
-      isGM: game.user.isGM,
-      payload
-    });
-    if (!game.user.isGM) return;
-    if (payload?.action !== "createBlastMarkTile") return;
+	game.socket.on(`module.${MODULE_ID}`, async (payload) => {
+	  console.log("[GM Socket Received]", {
+		channel: `module.${MODULE_ID}`,
+		isGM: game.user.isGM,
+		payload
+	  });
+	  if (!game.user.isGM) return;
 
-    const primaryGM = game.users.find((u) => u.active && u.isGM);
-    if (primaryGM?.id !== game.user.id) return;
+	  const primaryGM = game.users.find((u) => u.active && u.isGM);
+	  if (primaryGM?.id !== game.user.id) return;
 
-    const scene = game.scenes.get(payload.sceneId);
-    const docName = payload.documentName ?? "Tile";
-    const docData = payload.documentData ?? payload.tileData;
-    if (!scene || !docData) return;
+	  const scene = game.scenes.get(payload?.sceneId);
+	  if (!scene) return;
 
-    try {
-      const created = await scene.createEmbeddedDocuments(docName, [docData]);
-      console.log(`[GM Created ${docName}]`, created.map((d) => d.id));
-    } catch (err) {
-      console.error(`[GM Failed Creating ${docName}]`, err);
-    }
-  });
+		if (payload.action === "createBlastMarkTile") {
+			const docName = payload.documentName ?? "Tile";
+			const docData = payload.documentData ?? payload.tileData;
+			if (!docData) return;
+
+			try {
+			  const created = await scene.createEmbeddedDocuments(docName, [docData]);
+			  console.log(`[GM Created ${docName}]`, created.map((d) => d.id));
+
+			  const createdDoc = created[0];
+			  if (
+				createdDoc &&
+				docName === "Tile" &&
+				payload.tokenMagicFilters &&
+				typeof TokenMagic !== "undefined"
+			  ) {
+				setTimeout(async () => {
+				  const placeable = canvas.tiles.get(createdDoc.id);
+				  if (!placeable) return;
+				  if (typeof TokenMagic.addFilters === "function") {
+					await TokenMagic.addFilters(placeable, payload.tokenMagicFilters);
+				  }
+				}, 150);
+			  }
+			} catch (err) {
+			  console.error(`[GM Failed Creating ${docName}]`, err);
+			}
+			return;
+		  }
+
+	  if (payload.action === "deleteSceneTiles") {
+		const ids = Array.isArray(payload.tileIds) ? payload.tileIds.filter(Boolean) : [];
+		if (ids.length === 0) return;
+
+		try {
+		  const deleted = await scene.deleteEmbeddedDocuments("Tile", ids);
+		  console.log("[GM Deleted Tiles]", deleted.map((d) => d.id));
+		} catch (err) {
+		  console.error("[GM Failed Deleting Tiles]", err);
+		}
+	  }
+	});
 });
 
 /**
@@ -532,7 +564,7 @@ Hooks.once("ready", () => {
  */
 globalThis.placeGrenadeBlastMark = async function placeGrenadeBlastMark({
   scene = canvas.scene,
-  type = "tile", // "tile" | "light" | "sound"
+  type = "tile",
   data = null,
   x,
   y,
@@ -542,9 +574,15 @@ globalThis.placeGrenadeBlastMark = async function placeGrenadeBlastMark({
   flags: explicitFlags = null,
   flagScope = "world",
   flagKey = "grenadeBlastMark",
-  moduleId = null
+  moduleId = null,
+  tokenMagicFilters = null
 } = {}) {
   if (!scene) return null;
+
+  const toInt = (val, fallback = 0) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? Math.round(num) : fallback;
+  };
 
   const modId = moduleId ?? (typeof MODULE_ID !== "undefined" ? MODULE_ID : "brianhelpers");
   const fallbackFlags = explicitFlags ?? {
@@ -564,31 +602,50 @@ globalThis.placeGrenadeBlastMark = async function placeGrenadeBlastMark({
   let documentData = data;
   if (!documentData) {
     if (documentName === "Tile") {
-      const size = markSize ?? (canvas.grid?.size ?? 100);
+      const size = toInt(markSize ?? canvas.grid?.size ?? 100, 100);
+      const centerX = toInt(x, 0);
+      const centerY = toInt(y, 0);
       documentData = {
         texture: { src: imgSrc },
-        x: x - size / 2,
-        y: y - size / 2,
+        x: Math.round(centerX - size / 2),
+        y: Math.round(centerY - size / 2),
         width: size,
         height: size,
-        elevation,
+        elevation: toInt(elevation, 0),
         occlusion: { mode: 0 },
         flags: fallbackFlags
       };
     } else {
       documentData = {
-        x,
-        y,
-        elevation,
+        x: toInt(x, 0),
+        y: toInt(y, 0),
+        elevation: toInt(elevation, 0),
         flags: fallbackFlags
       };
     }
-  } else if (explicitFlags && !documentData.flags) {
-    documentData = { ...documentData, flags: explicitFlags };
+  } else {
+    documentData = {
+      ...documentData,
+      ...(explicitFlags && !documentData.flags ? { flags: explicitFlags } : {})
+    };
+    if (documentData.x !== undefined) documentData.x = toInt(documentData.x, 0);
+    if (documentData.y !== undefined) documentData.y = toInt(documentData.y, 0);
+    if (documentData.width !== undefined) documentData.width = toInt(documentData.width, 100);
+    if (documentData.height !== undefined) documentData.height = toInt(documentData.height, 100);
+    if (documentData.elevation !== undefined) documentData.elevation = toInt(documentData.elevation, 0);
   }
 
   if (game.user.isGM) {
     const [created] = await scene.createEmbeddedDocuments(documentName, [documentData]);
+    if (created && documentName === "Tile" && tokenMagicFilters && typeof TokenMagic !== "undefined") {
+      setTimeout(async () => {
+        const placeable = canvas.tiles.get(created.id);
+        if (!placeable) return;
+        if (typeof TokenMagic.addFilters === "function") {
+          await TokenMagic.addFilters(placeable, tokenMagicFilters);
+        }
+      }, 150);
+    }
     return created?.id ?? null;
   }
 
@@ -603,10 +660,40 @@ globalThis.placeGrenadeBlastMark = async function placeGrenadeBlastMark({
     sceneId: scene.id,
     documentName,
     documentData,
-    tileData: documentName === "Tile" ? documentData : undefined
+    tileData: documentName === "Tile" ? documentData : undefined,
+    tokenMagicFilters
   });
 
   return null;
+};
+
+globalThis.deleteSceneTiles = async function deleteSceneTiles({
+  scene = canvas.scene,
+  tileIds = [],
+  moduleId = null
+} = {}) {
+  const ids = Array.isArray(tileIds) ? tileIds.filter(Boolean) : [];
+  if (!scene || ids.length === 0) return false;
+
+  if (game.user.isGM) {
+    await scene.deleteEmbeddedDocuments("Tile", ids);
+    return true;
+  }
+
+  const activeGM = game.users.find((u) => u.active && u.isGM);
+  if (!activeGM) {
+    ui.notifications.warn("Could not remove tile: no active GM is online.");
+    return false;
+  }
+
+  const modId = moduleId ?? (typeof MODULE_ID !== "undefined" ? MODULE_ID : "brianhelpers");
+  game.socket.emit(`module.${modId}`, {
+    action: "deleteSceneTiles", // or whatever action name your GM socket listener handles
+    sceneId: scene.id,
+    tileIds: ids
+  });
+
+  return true;
 };
 
 
@@ -2754,35 +2841,50 @@ async function syncBrianItemsToCompendiums() {
   const sourcePack = getCompendiumByLabel("Brian SW Items");
   const weaponsPack = getCompendiumByLabel("Weapons");
   const gearPack = getCompendiumByLabel("Gear");
+  const speciesPack = getCompendiumByLabel("Species");
 
   if (!sourcePack) {
     ui.notifications.error('Compendium "Brian SW Items" not found.');
-    return { weaponsUpdated: 0, gearUpdated: 0 };
+    return { weaponsUpdated: 0, gearUpdated: 0, speciesUpdated: 0 };
   }
 
-  const targetPacks = [weaponsPack, gearPack].filter(Boolean);
+  const targetPacks = [weaponsPack, gearPack, speciesPack].filter(Boolean);
   if (!targetPacks.length) {
-    ui.notifications.warn('Neither "Weapons" nor "Gear" compendium was found.');
-    return { weaponsUpdated: 0, gearUpdated: 0 };
+    ui.notifications.warn('None of "Weapons", "Gear", or "Species" compendiums were found.');
+    return { weaponsUpdated: 0, gearUpdated: 0, speciesUpdated: 0 };
   }
 
   const sourceDocs = await sourcePack.getDocuments();
   const sourceByNameAndType = new Map();
+  const speciesSourceByNameAndType = new Map();
+
   for (const doc of sourceDocs) {
     const nameKey = normalizeKey(doc.name);
     const typeKey = normalizeKey(doc.type);
     const compositeKey = `${typeKey}::${nameKey}`;
-    if (nameKey && !sourceByNameAndType.has(compositeKey)) {
+    if (!nameKey) continue;
+
+    // Check if the item lives inside a folder named "Species" (case-insensitive)
+    const isInSpeciesFolder = normalizeKey(doc.folder?.name) === "species";
+
+    if (isInSpeciesFolder) {
+      if (!speciesSourceByNameAndType.has(compositeKey)) {
+        speciesSourceByNameAndType.set(compositeKey, doc);
+      }
+    } else if (!sourceByNameAndType.has(compositeKey)) {
       sourceByNameAndType.set(compositeKey, doc);
     }
   }
 
   let weaponsUpdated = 0;
   let gearUpdated = 0;
+  let speciesUpdated = 0;
 
   for (const pack of targetPacks) {
     const wasLocked = pack.locked;
     if (wasLocked) await pack.configure({ locked: false });
+
+    const lookupMap = pack === speciesPack ? speciesSourceByNameAndType : sourceByNameAndType;
 
     try {
       const targetDocs = await pack.getDocuments();
@@ -2791,7 +2893,7 @@ async function syncBrianItemsToCompendiums() {
       for (const existing of targetDocs) {
         const nameKey = normalizeKey(existing.name);
         const typeKey = normalizeKey(existing.type);
-        const replacement = sourceByNameAndType.get(`${typeKey}::${nameKey}`);
+        const replacement = lookupMap.get(`${typeKey}::${nameKey}`);
         if (!replacement) continue;
 
         // Clone source data and preserve the existing compendium document _id
@@ -2807,6 +2909,7 @@ async function syncBrianItemsToCompendiums() {
         await Item.updateDocuments(updates, { pack: pack.collection });
         if (pack === weaponsPack) weaponsUpdated = updates.length;
         if (pack === gearPack) gearUpdated = updates.length;
+        if (pack === speciesPack) speciesUpdated = updates.length;
       }
     } finally {
       if (wasLocked) await pack.configure({ locked: true });
@@ -2814,9 +2917,9 @@ async function syncBrianItemsToCompendiums() {
   }
 
   ui.notifications.info(
-    `Synced from "Brian SW Items": ${weaponsUpdated} in Weapons, ${gearUpdated} in Gear.`
+    `Synced from "Brian SW Items": ${weaponsUpdated} in Weapons, ${gearUpdated} in Gear, ${speciesUpdated} in Species.`
   );
-  return { weaponsUpdated, gearUpdated };
+  return { weaponsUpdated, gearUpdated, speciesUpdated };
 }
 
 /**
@@ -2827,11 +2930,12 @@ async function syncBrianItemsToCompendiums() {
 async function updateActorsFromWeaponsAndGear() {
   const weaponsPack = getCompendiumByLabel("Weapons");
   const gearPack = getCompendiumByLabel("Gear");
+  const speciesPack = getCompendiumByLabel("Species");
   const adversariesPack = getCompendiumByLabel("Star Wars Adversaries");
 
   const referenceByNameAndType = new Map();
 
-  for (const pack of [weaponsPack, gearPack].filter(Boolean)) {
+  for (const pack of [weaponsPack, gearPack, speciesPack].filter(Boolean)) {
     const docs = await pack.getDocuments();
     for (const doc of docs) {
       const nameKey = normalizeKey(doc.name);
@@ -2845,7 +2949,7 @@ async function updateActorsFromWeaponsAndGear() {
   }
 
   if (!referenceByNameAndType.size) {
-    ui.notifications.warn('No reference items found in "Weapons" or "Gear".');
+    ui.notifications.warn('No reference items found in "Weapons", "Gear", or "Species".');
     return { worldItemsUpdated: 0, adversaryItemsUpdated: 0 };
   }
 
@@ -3468,8 +3572,8 @@ globalThis.getGrenadeDestination = async function getGrenadeDestination({
   } catch (err) {
     console.warn(`[getGrenadeDestination] Could not read setting "${moduleId}.autoCalcGrenadeDestination":`, err);
   }
-
-  const shouldAutomate = autoCalcEnabled && !game.user.isGM;
+  const targetToken = game.user.targets?.first() ?? null;
+  const shouldAutomate = autoCalcEnabled && !game.user.isGM && Boolean(targetToken);
 
   const originPt = sourceToken.center ?? {
     x: sourceToken.x + (sourceToken.w ?? canvas.grid.size) / 2,
@@ -3523,7 +3627,7 @@ globalThis.getGrenadeDestination = async function getGrenadeDestination({
     };
   }
 
-  const targetToken = game.user.targets?.first() ?? null;
+  
   let tx;
   let ty;
 
